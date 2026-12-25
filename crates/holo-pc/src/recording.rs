@@ -79,6 +79,10 @@ pub struct Recording {
     pub depths: Vec<DepthFrame>,
 }
 
+/// Brush 0.3 refuses JPEGs of a few kilobytes ("early eof"), as photos of a bare wall can be.
+/// Zeros after the end of a JPEG are ignored by every decoder.
+const MIN_JPEG: u64 = 20_000;
+
 /// Only these names may be uploaded or referenced; this also rules out path traversal.
 pub fn allowed_file(name: &str) -> bool {
     let stem_ok = |s: &str| {
@@ -172,9 +176,15 @@ impl Recording {
         std::fs::create_dir_all(dir.join("images"))?;
         let mut frames = Vec::new();
         for f in &self.images {
-            let dest = dir.join(&f.file);
-            if !dest.exists() && std::fs::hard_link(self.dir.join(&f.file), &dest).is_err() {
-                std::fs::copy(self.dir.join(&f.file), &dest)?;
+            let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
+            if !dest.exists() {
+                if std::fs::metadata(&src)?.len() < MIN_JPEG {
+                    let mut data = std::fs::read(&src)?;
+                    data.resize(MIN_JPEG as usize, 0);
+                    std::fs::write(&dest, data)?;
+                } else if std::fs::hard_link(&src, &dest).is_err() {
+                    std::fs::copy(&src, &dest)?;
+                }
             }
             let m = Mat4::from_rotation_translation(f.pose.rotation(), f.pose.position()).transpose();
             frames.push(serde_json::json!({

@@ -4,3 +4,6 @@
 /viewer/*.holo
 /demo
 *.holo
+/tools
+/viewer/android/build
+/viewer/build

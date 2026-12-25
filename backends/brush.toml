@@ -1,0 +1,8 @@
+id = "brush"
+label = "Fotorealistisch (Brush)"
+compute = "vulkan"
+program = "tools/brush/brush_app.exe"
+# sh-degree 0: .holo version 1 stores one colour per splat, so train exactly that.
+args = ["{dataset}", "--total-steps", "{steps}", "--max-splats", "{max_splats}", "--sh-degree", "0", "--export-every", "{steps}", "--export-path", "{out}", "--export-name", "scan.ply"]
+result = "scan.ply"
+probe_args = ["--version"]

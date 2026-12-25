@@ -231,6 +231,7 @@ impl Backend for ProcessBackend {
                 .replace("{max_splats}", &job.max_splats.to_string())
                 .replace("{steps}", &job.steps.to_string())
         });
+        (job.progress)(0.0, "Berechnung läuft");
         let mut child = Command::new(&self.program)
             .args(args)
             .stdin(Stdio::null())

@@ -98,6 +98,9 @@ fn external_backend_reports_missing_result_failure_and_cancel() {
     assert!(t.0.join("work/dataset/transforms.json").is_file());
     assert!(t.0.join("work/dataset/init.ply").is_file());
 
+    let smallest = std::fs::read_dir(t.0.join("work/dataset/images")).unwrap();
+    assert!(smallest.map(|e| e.unwrap().metadata().unwrap().len()).min().unwrap() >= 20_000);
+
     let e = external("echo broken&& exit 3").run(&j).unwrap_err();
     assert!(e.to_string().contains("broken"), "{e:#}");
 

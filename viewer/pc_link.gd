@@ -87,8 +87,11 @@ func _send(method: HTTPClient.Method, path: String, data: PackedByteArray, targe
 	elif r[1] == 401:
 		error = "Bitte zuerst mit dem PC koppeln."
 	elif r[1] >= 300:
-		var detail: Variant = JSON.parse_string(r[3].get_string_from_utf8())
-		error = "Der PC meldet: %s" % (detail.error if detail is Dictionary else r[1])
+		var detail: String = r[3].get_string_from_utf8()
+		var json := JSON.new() # errors from the web framework itself are plain text
+		if json.parse(detail) == OK and json.data is Dictionary:
+			detail = str(json.data.get("error", detail))
+		error = "Der PC meldet: %s (%d)" % [detail.left(300), r[1]]
 	return r[3] if error == "" else PackedByteArray()
 
 
@@ -110,8 +113,10 @@ func fetch(id: String) -> String:
 
 ## Uploads a recording, waits for the result and returns the path of the scan or "".
 func compute(folder: String, backend: String) -> String:
-	var session: Variant = JSON.parse_string(FileAccess.get_file_as_string(folder.path_join("session.json")))
-	var made: Variant = await call_json(HTTPClient.METHOD_POST, "/api/recordings", session)
+	# Sent as it is: parsing would turn the version number 1 into 1.0, which the PC refuses.
+	var reply := await _send(HTTPClient.METHOD_POST, "/api/recordings",
+			FileAccess.get_file_as_bytes(folder.path_join("session.json")))
+	var made: Variant = JSON.parse_string(reply.get_string_from_utf8()) if not reply.is_empty() else null
 	if not made is Dictionary:
 		return ""
 	var base := "/api/recordings/%s" % made.id

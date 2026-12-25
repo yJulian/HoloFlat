@@ -70,3 +70,7 @@ adb install -r viewer/build/HoloFlat.apk
 
 `viewer/tests/ui_shots.gd` and `viewer/tests/flow.gd` test the headset menu on the desktop. The first
 lines of each file say how to start it.
+
+## License
+
+[MIT](LICENSE)

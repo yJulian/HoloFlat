@@ -324,7 +324,8 @@ func delete_recording(folder: String) -> void:
 
 func _show_link(connected: bool) -> void:
 	var way := "PC über USB" if link.on_usb() else "PC im WLAN"
-	ui.set_pc(way if connected else "Kein PC", QuestUi.GOOD if connected else QuestUi.WARN)
+	var problem := "PC koppeln" if link.status == 401 else "Kein PC"
+	ui.set_pc(way if connected else problem, QuestUi.GOOD if connected else QuestUi.WARN)
 
 
 ## Quietly at the start, so the first page already shows whether the PC is there.

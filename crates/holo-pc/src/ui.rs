@@ -458,7 +458,7 @@ fn state(s: &Snapshot, hidden_error: Option<Instant>) -> (Color32, String, Strin
             return (WEAK, format!("Wird abgebrochen: {}", short(&j.title, 30)), "Das dauert nur einen Moment.".into());
         }
         let rest = j.pace.rest().map_or(String::new(), |d| format!(", {}", about(d)));
-        let title = format!("Berechnet: {}, {} %{rest}", short(&j.title, 22), percent(j.status.progress));
+        let title = format!("Berechnet: {}{}{rest}", short(&j.title, 22), share(", ", j.status.progress));
         return (ACCENT, title, "Du kannst die Brille solange absetzen. Der fertige Raum erscheint dort von selbst in der Liste.".into());
     }
     if let Some(u) = upload(s) {
@@ -518,7 +518,8 @@ fn job_row(ui: &mut Ui, j: &JobView) -> bool {
     bar(ui, j.status.progress);
     let time = j.started.map_or(String::new(), |t| format!("  ·  läuft seit {}", span(t.elapsed())));
     let rest = j.pace.rest().map_or(String::new(), |d| format!("  ·  {}", about(d)));
-    ui.label(RichText::new(format!("{} %{time}{rest}", percent(j.status.progress))).color(WEAK));
+    let done = if j.status.progress > 0.0 { share("", j.status.progress) } else { "Dauer noch unbekannt".into() };
+    ui.label(RichText::new(format!("{done}{time}{rest}")).color(WEAK));
     if !j.status.message.is_empty() {
         ui.add(Label::new(RichText::new(&j.status.message).size(12.5).color(WEAK)).truncate());
     }
@@ -735,6 +736,11 @@ fn icon() -> egui::IconData {
 }
 
 // ---- numbers as text ----
+
+/// Nothing at 0: some backends never report progress, and "0 %" would look stuck.
+fn share(before: &str, p: f32) -> String {
+    if p > 0.0 { format!("{before}{} %", percent(p)) } else { String::new() }
+}
 
 fn percent(p: f32) -> u32 {
     (p * 100.0) as u32 // 100 only when it is done

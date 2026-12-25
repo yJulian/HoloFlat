@@ -28,7 +28,11 @@ var link := PcLink.new()
 var recorder := Recorder.new()
 var menu := VrMenu.new()
 var left_hand: XRController3D
+var passthrough := false
 var _loading: Thread
+var _boundary: Object
+var _boundary_retry := 0.0
+var _scan_origin := Transform3D.IDENTITY
 
 
 func _ready() -> void:
@@ -79,6 +83,11 @@ func _ready() -> void:
 	if in_vr:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		get_viewport().use_xr = true
+		if Engine.has_singleton("OpenXRMetaBoundaryVisibilityExtension"):
+			_boundary = Engine.get_singleton("OpenXRMetaBoundaryVisibilityExtension")
+			_boundary.connect("openxr_meta_boundary_visibility_changed", func(on: bool) -> void:
+				print("HoloFlat boundary visible: %s" % on))
+		set_passthrough(true)
 
 	var file := ""
 	var scans := ""
@@ -148,6 +157,7 @@ func open(path: String) -> void:
 		# Start in front of an object instead of inside it.
 		stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
 	show_message("")
+	set_passthrough(false)
 	print("%d von %d Splats geladen" % [file.positions.size(), file.manifest.splat_count])
 	if shot_path != "":
 		take_shot()
@@ -191,10 +201,11 @@ func main_menu() -> void:
 	if recorder.running:
 		_finish_recording()
 		return
+	set_passthrough(true)
 	var items := [["Raum aufnehmen", start_recording], ["Scans vom PC", pc_menu],
 			["Datei öffnen (Speicher oder USB)", pick_file], ["Scans auf dieser Brille", local_menu]]
 	if cloud:
-		items.push_back(["Zurück zum Scan", func() -> void: pass])
+		items.push_back(["Zurück zum Scan", set_passthrough.bind(false)])
 	menu.open("HoloFlat", items, camera.global_transform)
 
 
@@ -249,6 +260,7 @@ func local_menu() -> void:
 
 func notice(text: String) -> void:
 	show_message("")
+	set_passthrough(true)
 	menu.open(text, [["Zurück", main_menu]], camera.global_transform)
 
 
@@ -257,12 +269,28 @@ func pick_file() -> void:
 		Engine.get_singleton("HoloQuest").pickFile()
 
 
+## Menus and recording show the real room, a scan replaces it. The headset only allows
+## hiding its boundary while the real room is visible, so the two are switched together.
 func set_passthrough(on: bool) -> void:
+	if not in_vr or on == passthrough:
+		return
+	passthrough = on
+	_boundary_retry = 0.0
+	if not on and _boundary:
+		_boundary.set_boundary_visible(true) # must come before the blend mode changes
 	var xr := XRServer.find_interface("OpenXR")
 	xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 	get_viewport().transparent_bg = on
 	if cloud:
 		cloud.visible = not on
+
+
+## Requests are refused until the session runs, so ask again until it worked.
+func _hide_boundary(delta: float) -> void:
+	_boundary_retry -= delta
+	if _boundary and passthrough and _boundary_retry <= 0.0 and _boundary.is_boundary_visible():
+		_boundary_retry = 2.0
+		_boundary.set_boundary_visible(false)
 
 
 func start_recording() -> void:
@@ -274,16 +302,17 @@ func start_recording() -> void:
 				notice("Ohne Kamera- und Raumdaten-Freigabe kann die Brille nicht aufnehmen.")
 				return
 	set_passthrough(true)
+	_scan_origin = origin.transform
 	origin.transform = Transform3D.IDENTITY
 	if recorder.start():
 		show_message("Langsam durch den Raum gehen.\nMenütaste oder Y beendet die Aufnahme.")
 	else:
-		set_passthrough(false)
+		origin.transform = _scan_origin
 
 
 func _finish_recording() -> void:
 	await recorder.stop()
-	set_passthrough(false)
+	origin.transform = _scan_origin
 	show_message("")
 	if recorder.images < 10 or recorder.depths < 5:
 		notice("Zu wenig aufgenommen (%d Fotos, %d Tiefenbilder)." % [recorder.images, recorder.depths])
@@ -332,6 +361,7 @@ func _process(delta: float) -> void:
 	if cloud:
 		cloud.update_order(camera.global_position)
 	if in_vr:
+		_hide_boundary(delta)
 		_vr_controls()
 	elif shot_path == "":
 		var move := Vector3(
@@ -354,7 +384,7 @@ func _vr_controls() -> void:
 	if menu.visible:
 		menu.steer(stick)
 		return
-	if recorder.running:
+	if passthrough:
 		return
 	if stick.y > 0.7:
 		aiming = true

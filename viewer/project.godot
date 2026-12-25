@@ -31,5 +31,6 @@ openxr/enabled.windows=false
 openxr/reference_space=1
 openxr/environment_blend_mode=0
 openxr/extensions/meta/passthrough=true
+openxr/extensions/meta/boundary_visibility=true
 openxr/extensions/meta/environment_depth=true
 shaders/enabled=true

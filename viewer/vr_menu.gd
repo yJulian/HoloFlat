@@ -6,6 +6,7 @@ var _items := []
 var _selected := 0
 var _title := ""
 var _moved := false
+var _panel := MeshInstance3D.new()
 
 
 func _init() -> void:
@@ -18,6 +19,17 @@ func _init() -> void:
 	width = 900
 	autowrap_mode = TextServer.AUTOWRAP_WORD
 	visible = false
+	# Dark panel, because white text alone is hard to read in front of a bright room.
+	_panel.mesh = QuadMesh.new()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.04, 0.05, 0.07, 0.85)
+	mat.no_depth_test = true
+	mat.render_priority = 18
+	_panel.material_override = mat
+	_panel.position.z = -0.01
+	add_child(_panel)
 
 
 ## `items` holds [text, Callable] pairs.
@@ -38,6 +50,7 @@ func _draw_items() -> void:
 	for i in _items.size():
 		lines.push_back(("▶ %s ◀" if i == _selected else "%s") % _items[i][0])
 	text = "\n".join(lines)
+	(_panel.mesh as QuadMesh).size = Vector2(width * pixel_size + 0.1, (lines.size() + 2) * 0.068)
 
 
 func steer(stick: Vector2) -> void:

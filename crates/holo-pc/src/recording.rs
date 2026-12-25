@@ -79,9 +79,9 @@ pub struct Recording {
     pub depths: Vec<DepthFrame>,
 }
 
-/// Brush 0.3 refuses JPEGs of a few kilobytes ("early eof"), as photos of a bare wall can be.
-/// Zeros after the end of a JPEG are ignored by every decoder.
-const MIN_JPEG: u64 = 20_000;
+/// Brush 0.3 refuses images of a few kilobytes ("early eof"), as photos of a bare wall can be.
+/// Zeros after the end of a JPEG or PNG are ignored by every decoder.
+const MIN_IMAGE: usize = 20_000;
 
 /// Only these names may be uploaded or referenced; this also rules out path traversal.
 pub fn allowed_file(name: &str) -> bool {
@@ -178,9 +178,9 @@ impl Recording {
         for f in &self.images {
             let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
             if !dest.exists() {
-                if std::fs::metadata(&src)?.len() < MIN_JPEG {
+                if std::fs::metadata(&src)?.len() < MIN_IMAGE as u64 {
                     let mut data = std::fs::read(&src)?;
-                    data.resize(MIN_JPEG as usize, 0);
+                    data.resize(MIN_IMAGE, 0);
                     std::fs::write(&dest, data)?;
                 } else if std::fs::hard_link(&src, &dest).is_err() {
                     std::fs::copy(&src, &dest)?;
@@ -193,6 +193,17 @@ impl Recording {
                 "transform_matrix": m.to_cols_array_2d(),
             }));
         }
+        // A tiny black view that is only evaluated, never trained on; backends/brush.toml says why.
+        let mut view = frames[0].clone();
+        view["file_path"] = "eval.png".into();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(64, 64).write_to(&mut png, image::ImageFormat::Png)?;
+        let mut png = png.into_inner();
+        png.resize(MIN_IMAGE, 0);
+        std::fs::write(dir.join("eval.png"), png)?;
+        let doc = serde_json::json!({ "camera_model": "OPENCV", "frames": [view] });
+        std::fs::write(dir.join("transforms_val.json"), serde_json::to_vec_pretty(&doc)?)?;
+
         let doc = serde_json::json!({
             "camera_model": "OPENCV", "ply_file_path": "init.ply", "frames": frames,
         });

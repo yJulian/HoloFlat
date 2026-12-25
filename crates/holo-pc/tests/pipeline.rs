@@ -83,7 +83,24 @@ fn external(script: &str) -> ProcessBackend {
         args: vec![flag.into(), script.into()],
         result: "result.ply".into(),
         probe_args: vec![],
+        env: [("HOLO_STEP".into(), "5".into())].into(),
+        step_prefix: Some("Eval iter ".into()),
     }
+}
+
+#[test]
+fn external_backend_reports_progress() {
+    let t = Temp::new("progress");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 3).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let j = Job { progress: Arc::new(move |p, _| log.lock().unwrap().push(p)), ..job(&rec, t.0.join("work")) };
+    let step = if cfg!(windows) { "%HOLO_STEP%" } else { "$HOLO_STEP" };
+    // The missing result makes both calls fail, but only after their output was read.
+    external("echo HOLO_PROGRESS 0.25 quarter").run(&j).unwrap_err();
+    external(&format!("echo [INFO] Eval iter {step}: PSNR 20.7")).run(&j).unwrap_err();
+    assert_eq!(*seen.lock().unwrap(), [0.0, 0.25, 0.0, 0.5]);
 }
 
 #[test]
@@ -100,6 +117,16 @@ fn external_backend_reports_missing_result_failure_and_cancel() {
 
     let smallest = std::fs::read_dir(t.0.join("work/dataset/images")).unwrap();
     assert!(smallest.map(|e| e.unwrap().metadata().unwrap().len()).min().unwrap() >= 20_000);
+
+    // The view for the evaluation is an extra one, so no photo is lost for the training.
+    let json = |f: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(t.0.join("work/dataset").join(f)).unwrap()).unwrap()
+    };
+    assert_eq!(json("transforms.json")["frames"].as_array().unwrap().len(), 3);
+    let view = json("transforms_val.json")["frames"][0]["file_path"].as_str().unwrap().to_string();
+    let view = t.0.join("work/dataset").join(view);
+    assert!(view.metadata().unwrap().len() >= 20_000);
+    assert_eq!(image::open(view).unwrap().width(), 64);
 
     let e = external("echo broken&& exit 3").run(&j).unwrap_err();
     assert!(e.to_string().contains("broken"), "{e:#}");

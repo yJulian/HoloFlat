@@ -188,6 +188,18 @@ pub struct ProcessBackend {
     /// Arguments of a quick call that succeeds when the backend is usable.
     #[serde(default)]
     pub probe_args: Vec<String>,
+    /// Extra environment variables for the computation.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    /// Text right before the number of finished steps, for programs without HOLO_PROGRESS lines.
+    #[serde(default)]
+    pub step_prefix: Option<String>,
+}
+
+/// 120 in "[INFO] Eval iter 120: ..." for the prefix "Eval iter ".
+fn step_after(line: &str, prefix: &str) -> Option<u32> {
+    let rest = line.split_once(prefix)?.1;
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 impl Backend for ProcessBackend {
@@ -238,6 +250,7 @@ impl Backend for ProcessBackend {
         (job.progress)(0.0, "Berechnung läuft");
         let mut child = Command::new(&self.program)
             .args(args)
+            .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -249,6 +262,7 @@ impl Backend for ProcessBackend {
         let readers: [Box<dyn BufRead + Send>; 2] = [Box::new(BufReader::new(o)), Box::new(BufReader::new(e))];
         let threads = readers.map(|mut r| {
             let (tail, progress) = (tail.clone(), job.progress.clone());
+            let (steps, prefix) = (job.steps, self.step_prefix.clone());
             std::thread::spawn(move || {
                 let mut raw = Vec::new();
                 while matches!(r.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
@@ -258,6 +272,8 @@ impl Backend for ProcessBackend {
                     if let Some(rest) = line.strip_prefix("HOLO_PROGRESS ") {
                         let (v, text) = rest.split_once(' ').unwrap_or((rest, ""));
                         progress(v.parse().unwrap_or(0.0), text);
+                    } else if let Some(n) = prefix.as_deref().and_then(|p| step_after(&line, p)) {
+                        progress(n as f32 / steps as f32, "Berechnung läuft");
                     } else if !line.is_empty() {
                         let mut t = tail.lock().unwrap();
                         t.push(line);

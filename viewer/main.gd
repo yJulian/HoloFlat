@@ -8,6 +8,7 @@ extends Node3D
 const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const BUDGET_DESKTOP := 1_000_000
 const EYE_HEIGHT := 1.6
+const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
 var teleport := Teleport.new()
 var origin: XROrigin3D
@@ -23,6 +24,10 @@ var shot_path := ""
 var shot_look := Vector2.ZERO
 var pitch := 0.0
 var library: Library
+var link := PcLink.new()
+var recorder := Recorder.new()
+var menu := VrMenu.new()
+var left_hand: XRController3D
 var _loading: Thread
 
 
@@ -37,6 +42,22 @@ func _ready() -> void:
 	right_hand.tracker = &"right_hand"
 	right_hand.pose = &"aim"
 	origin.add_child(right_hand)
+	left_hand = XRController3D.new()
+	left_hand.tracker = &"left_hand"
+	origin.add_child(left_hand)
+	add_child(menu)
+	add_child(link)
+	add_child(recorder)
+	link.progress.connect(show_message)
+	recorder.setup(camera)
+	recorder.changed.connect(func(t: String) -> void: label.text = t)
+	recorder.failed.connect(notice)
+	for hand: XRController3D in [left_hand, right_hand]:
+		hand.button_pressed.connect(_on_button)
+	if Engine.has_singleton("HoloQuest"):
+		var quest: Object = Engine.get_singleton("HoloQuest")
+		quest.connect("file_picked", open)
+		quest.connect("file_failed", notice)
 	label = Label3D.new()
 	label.position = Vector3(0, 0, -1.5)
 	label.pixel_size = 0.0015
@@ -86,7 +107,12 @@ func _ready() -> void:
 	elif file != "":
 		open(file)
 	else:
-		show_message("Links einen Scan wählen\noder eine .holo-Datei ins Fenster ziehen." if library else "Keine Datei angegeben.")
+		if library:
+			show_message("Links einen Scan wählen\noder eine .holo-Datei ins Fenster ziehen.")
+		else:
+			# The head pose arrives a moment after the start.
+			await get_tree().create_timer(1.0).timeout
+			main_menu()
 
 
 func show_message(text: String) -> void:
@@ -128,43 +154,167 @@ func open(path: String) -> void:
 
 
 func fail(text: String) -> void:
-	show_message(text)
+	if in_vr:
+		notice(text)
+	else:
+		show_message(text)
 	if shot_path != "":
 		get_tree().quit(1)
 
 
-## Fetches the newest scan from the PC program. Finished scans are only a few megabytes,
-## so the file is taken as a whole and kept for offline use.
+## Fetches the newest scan from the PC program.
 func open_from_server(server: String, code: String) -> void:
 	show_message("Verbinde mit dem PC …")
-	var http := HTTPRequest.new()
-	add_child(http)
-	var headers := PackedStringArray(["Authorization: Bearer " + code])
-	http.request(server + "/api/scans", headers)
-	var r: Array = await http.request_completed
-	if r[0] != HTTPRequest.RESULT_SUCCESS:
-		fail("PC nicht erreichbar.")
-	elif r[1] == 401:
-		fail("Der Kopplungscode stimmt nicht.")
+	link.url = server
+	if code != "" and not await link.pair(code):
+		fail("Der Kopplungscode stimmt nicht." if link.error.contains("koppeln") else link.error)
+		return
+	var scans: Variant = await link.list_scans()
+	if not scans is Array:
+		fail(link.error)
+	elif scans.is_empty():
+		fail("Auf dem PC gibt es noch keinen fertigen Scan.")
 	else:
-		var scans: Variant = JSON.parse_string(r[3].get_string_from_utf8())
-		if not scans is Array or scans.is_empty():
-			fail("Auf dem PC gibt es noch keinen fertigen Scan.")
-		else:
-			var id: String = scans[0].id
-			DirAccess.make_dir_recursive_absolute("user://scans")
-			var target := "user://scans/%s.holo" % id.validate_filename()
-			http.download_file = target + ".part"
-			show_message("Lade \"%s\" …" % scans[0].title)
-			http.request(server + "/api/scans/" + id, headers)
-			r = await http.request_completed
-			if r[0] != HTTPRequest.RESULT_SUCCESS or r[1] != 200:
-				fail("Übertragung abgebrochen.")
-			else:
-				DirAccess.rename_absolute(target + ".part", target)
-				open(target)
-	http.queue_free()
+		open_remote(scans[0].id, scans[0].title)
 
+
+func open_remote(id: String, title: String) -> void:
+	show_message("Lade \"%s\" …" % title)
+	var path := await link.fetch(id)
+	if path == "":
+		fail(link.error)
+	else:
+		open(path)
+
+
+func main_menu() -> void:
+	if recorder.running:
+		_finish_recording()
+		return
+	var items := [["Raum aufnehmen", start_recording], ["Scans vom PC", pc_menu],
+			["Datei öffnen (Speicher oder USB)", pick_file], ["Scans auf dieser Brille", local_menu]]
+	if cloud:
+		items.push_back(["Zurück zum Scan", func() -> void: pass])
+	menu.open("HoloFlat", items, camera.global_transform)
+
+
+func pc_menu() -> void:
+	show_message("Suche den PC …")
+	if not await link.discover():
+		notice(link.error)
+		return
+	var scans: Variant = await link.list_scans()
+	if not scans is Array:
+		if link.error.contains("koppeln"):
+			enter_code("", pc_menu)
+		else:
+			notice(link.error)
+		return
+	show_message("")
+	var items := []
+	for s: Dictionary in scans.slice(0, 10):
+		items.push_back(["%s (%s)" % [s.title, s.generator], open_remote.bind(s.id, s.title)])
+	items.push_back(["Zurück", main_menu])
+	menu.open("Scans vom PC", items, camera.global_transform)
+
+
+## Digit by digit, because the headset keyboard would need another extension.
+func enter_code(so_far: String, then: Callable) -> void:
+	show_message("")
+	if so_far.length() == 6:
+		show_message("Kopple …")
+		if await link.pair(so_far):
+			show_message("")
+			then.call()
+		else:
+			notice("Der Kopplungscode stimmt nicht.")
+		return
+	var items := []
+	for d in 10:
+		items.push_back([str(d), enter_code.bind(so_far + str(d), then)])
+	items.push_back(["Abbrechen", main_menu])
+	menu.open("Kopplungscode vom PC: %s" % (so_far + "______").left(6), items, camera.global_transform)
+
+
+func local_menu() -> void:
+	var items := []
+	for f in DirAccess.get_files_at("user://scans"):
+		if f.get_extension() == "holo":
+			var m := Library.manifest_of("user://scans/" + f)
+			if not m.is_empty():
+				items.push_back([m.title, open.bind("user://scans/" + f)])
+	items.push_back(["Zurück", main_menu])
+	menu.open("Scans auf dieser Brille", items, camera.global_transform)
+
+
+func notice(text: String) -> void:
+	show_message("")
+	menu.open(text, [["Zurück", main_menu]], camera.global_transform)
+
+
+func pick_file() -> void:
+	if Engine.has_singleton("HoloQuest"):
+		Engine.get_singleton("HoloQuest").pickFile()
+
+
+func set_passthrough(on: bool) -> void:
+	var xr := XRServer.find_interface("OpenXR")
+	xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+	get_viewport().transparent_bg = on
+	if cloud:
+		cloud.visible = not on
+
+
+func start_recording() -> void:
+	for p in PERMISSIONS:
+		if not OS.get_granted_permissions().has(p):
+			OS.request_permission(p)
+			var r: Array = await get_tree().on_request_permissions_result
+			if not r[1]:
+				notice("Ohne Kamera- und Raumdaten-Freigabe kann die Brille nicht aufnehmen.")
+				return
+	set_passthrough(true)
+	origin.transform = Transform3D.IDENTITY
+	if recorder.start():
+		show_message("Langsam durch den Raum gehen.\nMenütaste oder Y beendet die Aufnahme.")
+	else:
+		set_passthrough(false)
+
+
+func _finish_recording() -> void:
+	await recorder.stop()
+	set_passthrough(false)
+	show_message("")
+	if recorder.images < 10 or recorder.depths < 5:
+		notice("Zu wenig aufgenommen (%d Fotos, %d Tiefenbilder)." % [recorder.images, recorder.depths])
+		return
+	menu.open("%d Fotos aufgenommen" % recorder.images, [
+		["Auf dem PC berechnen", compute.bind(recorder.folder)], ["Später", main_menu]], camera.global_transform)
+
+
+func compute(folder: String) -> void:
+	show_message("Suche den PC …")
+	if not await link.discover():
+		notice(link.error)
+		return
+	var backends: Variant = await link.call_json(HTTPClient.METHOD_GET, "/api/backends")
+	if not backends is Array:
+		if link.error.contains("koppeln"):
+			enter_code("", compute.bind(folder))
+		else:
+			notice(link.error)
+		return
+	# The preview is always there; prefer anything better that works on this PC.
+	var choice := "preview"
+	for b: Dictionary in backends:
+		if b.available and b.id != "preview":
+			choice = b.id
+			break
+	var path := await link.compute(folder, choice)
+	if path == "":
+		notice(link.error)
+	else:
+		open(path)
 
 ## Puts the person's head, not the play space centre, above the target.
 func stand_at(p: Vector3) -> void:
@@ -190,9 +340,22 @@ func _process(delta: float) -> void:
 		origin.position += (origin.basis * move).normalized() * delta * 1.5
 
 
+func _on_button(button: String) -> void:
+	match button:
+		"menu_button", "by_button":
+			main_menu()
+		"trigger_click", "ax_button":
+			menu.confirm()
+
+
 ## Stick forward aims, letting go jumps. Stick sideways turns in steps.
 func _vr_controls() -> void:
 	var stick := right_hand.get_vector2("primary")
+	if menu.visible:
+		menu.steer(stick)
+		return
+	if recorder.running:
+		return
 	if stick.y > 0.7:
 		aiming = true
 	if aiming:

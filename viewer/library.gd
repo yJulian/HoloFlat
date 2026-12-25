@@ -31,7 +31,7 @@ func refresh() -> void:
 	var found := []
 	for f in DirAccess.get_files_at(_folder):
 		if f.get_extension() == "holo":
-			var m := _manifest(_folder.path_join(f))
+			var m := manifest_of(_folder.path_join(f))
 			if not m.is_empty():
 				found.push_back([m.created_unix, m.title, f])
 	found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
@@ -44,7 +44,7 @@ func refresh() -> void:
 		_list.add_child(empty)
 
 
-func _manifest(path: String) -> Dictionary:
+static func manifest_of(path: String) -> Dictionary:
 	var zip := ZIPReader.new()
 	if zip.open(path) != OK:
 		return {}

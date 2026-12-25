@@ -134,9 +134,9 @@ fn view(file: Option<PathBuf>, data: PathBuf, viewer: PathBuf, godot: PathBuf) -
 #[tokio::main]
 async fn serve(backends: Vec<Arc<dyn holo_pc::backend::Backend>>, data: PathBuf, bind: IpAddr, port: u16) -> Result<()> {
     let token = server::load_token(&data)?;
-    let app = server::App::start(data, token.clone(), backends)?;
+    let app = server::App::start(data, token, backends)?;
     let listener = tokio::net::TcpListener::bind((bind, port)).await.context("Port ist belegt")?;
-    println!("HoloFlat läuft auf {}\nKopplungscode: {token}", listener.local_addr()?);
+    println!("HoloFlat läuft auf {}\nKopplungscode: {}", listener.local_addr()?, app.pairing_code());
     tokio::spawn(async move {
         if let Err(e) = server::discovery(bind, port).await {
             eprintln!("Automatische Suche nicht verfügbar: {e:#}");

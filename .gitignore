@@ -7,3 +7,9 @@
 /tools
 /viewer/android/build
 /viewer/build
+/quest-plugin/.gradle
+/quest-plugin/build
+/quest-plugin/.kotlin
+/viewer/addons/holoflat_quest/*.aar
+/viewer/addons/godotopenxrvendors
+/viewer/android

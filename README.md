@@ -7,7 +7,8 @@ Räume mit der Quest 3 scannen, auf dem PC fotorealistisch berechnen und in der 
 | `crates/holo-format` | Dateiformat `.holo` und Splat-PLY |
 | `crates/holo-pc` | PC-Programm `holoflat`: Server, Backends, Befehle |
 | `backends` | Beschreibungen externer Rechen-Backends |
-| `viewer` | Godot-Projekt des Viewers (Desktop; Quest-Export folgt) |
+| `viewer` | Godot-Projekt: Viewer für den PC, Quest-App mit Aufnahme und Menü |
+| `quest-plugin` | Android-Baustein für die Kameras und die Dateiauswahl der Quest |
 | `docs/FORMAT.md` | Dateiformat, Aufnahmeformat und Schnittstelle |
 
 ## Ausprobieren ohne Quest
@@ -27,6 +28,18 @@ Im Fenster: WASD laufen, rechte Maustaste umsehen, Linksklick teleportieren.
 `cargo run -- serve` zeigt den Kopplungscode an und legt alles unter `data` ab. Die Verbindung
 ist unverschlüsselt, der Server gehört deshalb nur ins eigene Heimnetz.
 
+## Quest-App bauen
+
+Einmalig nötig: Java 17, Android SDK (`platforms;android-36`, `build-tools;36.1.0`, `platform-tools`),
+die Godot-Exportvorlagen 4.7.2 und `godotopenxrvendors` 5.2.1 unter `viewer/addons`. Brush gehört nach
+`tools/brush`. `JAVA_HOME` und `ANDROID_HOME` müssen beim ersten Befehl auf Java 17 und das SDK zeigen.
+
+```powershell
+quest-plugin/gradlew.bat -p quest-plugin installToViewer
+godot --headless --path viewer --install-android-build-template --export-debug Quest build/HoloFlat.apk
+adb install -r viewer/build/HoloFlat.apk
+```
+
 ## Tests
 
-`cargo test --workspace`
+`cargo test --workspace` und `godot --headless --path viewer --script tests/run.gd`

@@ -46,6 +46,8 @@ struct Queued {
 pub struct App {
     data: PathBuf,
     token: String,
+    /// Current pairing code and wrong attempts so far.
+    code: Mutex<(String, u32)>,
     backends: Vec<Arc<dyn Backend>>,
     jobs: Mutex<HashMap<String, Entry>>,
     queue: mpsc::Sender<Queued>,
@@ -81,17 +83,23 @@ pub fn random_hex(bytes: usize) -> Result<String> {
     Ok(b.iter().map(|v| format!("{v:02x}")).collect())
 }
 
-/// Pairing code, created once and kept in the data folder.
+/// Six digits, short enough to enter with a controller.
+fn new_code() -> Result<String> {
+    let n = u32::from_str_radix(&random_hex(4)?, 16)?;
+    Ok(format!("{:06}", n % 1_000_000))
+}
+
+/// Access key, created once and kept in the data folder.
 pub fn load_token(data: &std::path::Path) -> Result<String> {
-    let path = data.join("pairing-code.txt");
+    let path = data.join("access-key.txt");
     if let Ok(t) = std::fs::read_to_string(&path) {
-        if t.trim().len() >= 10 {
+        if t.trim().len() >= 32 {
             return Ok(t.trim().into());
         }
     }
     std::fs::create_dir_all(data)?;
-    let token = random_hex(6)?;
-    std::fs::write(&path, &token).context("cannot save the pairing code")?;
+    let token = random_hex(16)?;
+    std::fs::write(&path, &token).context("cannot save the access key")?;
     Ok(token)
 }
 
@@ -101,7 +109,7 @@ impl App {
         std::fs::create_dir_all(data.join("recordings"))?;
         std::fs::create_dir_all(data.join("scans"))?;
         let (queue, rx) = mpsc::channel::<Queued>();
-        let app = Arc::new(App { data, token, backends, jobs: Mutex::default(), queue });
+        let app = Arc::new(App { data, token, code: Mutex::new((new_code()?, 0)), backends, jobs: Mutex::default(), queue });
         let weak = Arc::downgrade(&app);
         std::thread::spawn(move || {
             while let Ok(q) = rx.recv() {
@@ -110,6 +118,10 @@ impl App {
             }
         });
         Ok(app)
+    }
+
+    pub fn pairing_code(&self) -> String {
+        self.code.lock().unwrap().0.clone()
     }
 
     fn recording(&self, id: &str) -> PathBuf {
@@ -177,8 +189,28 @@ async fn auth(State(app): State<Shared>, req: Request, next: Next) -> Response {
     if same {
         next.run(req).await
     } else {
-        Fail(StatusCode::UNAUTHORIZED, "wrong pairing code".into()).into_response()
+        Fail(StatusCode::UNAUTHORIZED, "not paired".into()).into_response()
     }
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+}
+
+/// Hands out the access key. A handful of wrong guesses invalidates the code.
+async fn pair(State(app): State<Shared>, Json(r): Json<PairRequest>) -> Result<impl IntoResponse, Fail> {
+    let mut code = app.code.lock().unwrap();
+    if r.code == code.0 {
+        code.1 = 0;
+        return Ok(Json(serde_json::json!({ "key": app.token })));
+    }
+    code.1 += 1;
+    if code.1 >= 5 {
+        *code = (new_code()?, 0);
+        println!("Zu viele falsche Versuche. Neuer Kopplungscode: {}", code.0);
+    }
+    Err(Fail(StatusCode::UNAUTHORIZED, "wrong pairing code".into()))
 }
 
 async fn list_backends(State(app): State<Shared>) -> Result<impl IntoResponse, Fail> {
@@ -332,6 +364,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/scans/{id}", get(get_scan))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .route("/api/pair", post(pair)) // after the auth layer, so reachable without a key
         .with_state(app)
 }
 

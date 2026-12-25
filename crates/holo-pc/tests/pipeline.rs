@@ -140,10 +140,19 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let rec = t.0.join("rec");
     holo_pc::demo::write(&rec, 6).unwrap();
     let app = App::start(t.0.join("data"), "secret".into(), vec![Arc::new(Preview)]).unwrap();
-    let r = router(app);
+    let code = app.pairing_code();
+    let r = router(app.clone());
     let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
 
     assert_eq!(call(&r, "GET", "/api/scans", "wrong!", None, vec![]).await.0, StatusCode::UNAUTHORIZED);
+
+    let ask = |c: &str| format!(r#"{{"code":"{c}"}}"#).into_bytes();
+    let (st, body) = call(&r, "POST", "/api/pair", "", None, ask(&code)).await;
+    assert_eq!((st, json(&body)["key"].as_str()), (StatusCode::OK, Some("secret")));
+    for _ in 0..5 {
+        assert_eq!(call(&r, "POST", "/api/pair", "", None, ask("x")).await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_ne!(app.pairing_code(), code, "guessing must invalidate the code");
 
     let session = std::fs::read(rec.join("session.json")).unwrap();
     let (st, body) = call(&r, "POST", "/api/recordings", "secret", None, session).await;

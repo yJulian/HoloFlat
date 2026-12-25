@@ -55,11 +55,12 @@ Die Größen in den Beispielen sind frei wählbar.
 
 ## Schnittstelle des PC-Programms
 
-HTTP auf Port 47110, jede Anfrage mit `Authorization: Bearer <Kopplungscode>`. Auf den UDP-Text
+HTTP auf Port 47110, jede Anfrage außer `/api/pair` mit `Authorization: Bearer <Schlüssel>`. Auf den UDP-Text
 `HOLOFLAT_DISCOVER` am selben Port antwortet der PC mit `{"service":"holoflat","version":1,"port":47110}`.
 
 | Aufruf | Zweck |
 | --- | --- |
+| `POST /api/pair` | `{"code":"123456"}` gegen `{"key":"..."}` tauschen, nach 5 Fehlversuchen gilt ein neuer Code |
 | `GET /api/backends` | Backends und ob sie bereit sind |
 | `POST /api/recordings` | Aufnahme anlegen, Inhalt wie `session.json` |
 | `PUT /api/recordings/{id}/files/{datei}` | Datei hochladen, `frames.jsonl` zuletzt |

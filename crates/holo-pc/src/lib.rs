@@ -1,3 +1,4 @@
+pub mod align;
 pub mod backend;
 pub mod demo;
 pub mod recording;

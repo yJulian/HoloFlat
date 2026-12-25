@@ -15,8 +15,10 @@ Räume mit der Quest 3 scannen, auf dem PC fotorealistisch berechnen und in der 
 ```powershell
 cargo run -- demo demo/rec
 cargo run -- process demo/rec demo/room.holo
-godot --path viewer -- (Resolve-Path demo/room.holo)
+cargo run -- view demo/room.holo
 ```
+
+`cargo run -- view` ohne Datei zeigt alle fertigen Scans aus `data/scans` zur Auswahl. Das braucht Godot 4.7 im Pfad.
 
 Im Fenster: WASD laufen, rechte Maustaste umsehen, Linksklick teleportieren.
 

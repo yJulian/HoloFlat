@@ -2,9 +2,11 @@ extends Node3D
 ## Viewer for .holo scans, in the headset (OpenXR) and as a desktop window.
 ## Desktop: godot --path viewer -- <file.holo>
 ##          godot --path viewer -- --server http://PC:47110 --code <Kopplungscode>
-## WASD and right mouse button to move, left click to teleport.
+##          godot --path viewer -- --scans <folder>
+## Normally started with "holoflat view". WASD and right mouse button to move, left click to teleport.
 
-const BUDGET := 200_000 # what a Quest 3 draws smoothly; see docs/FORMAT.md
+const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
+const BUDGET_DESKTOP := 1_000_000
 const EYE_HEIGHT := 1.6
 
 var teleport := Teleport.new()
@@ -20,6 +22,7 @@ var turned := false
 var shot_path := ""
 var shot_look := Vector2.ZERO
 var pitch := 0.0
+var library: Library
 var _loading: Thread
 
 
@@ -57,6 +60,7 @@ func _ready() -> void:
 		get_viewport().use_xr = true
 
 	var file := ""
+	var scans := ""
 	var server := ""
 	var code := ""
 	var args := OS.get_cmdline_user_args()
@@ -65,17 +69,24 @@ func _ready() -> void:
 		var value := args[i + 1] if i + 1 < args.size() else ""
 		match args[i]:
 			"--server": server = value; i += 1
+			"--scans": scans = value; i += 1
 			"--code": code = value; i += 1
 			"--shot": shot_path = value; i += 1
 			"--look": shot_look = Vector2(value.get_slice(",", 0).to_float(), value.get_slice(",", 1).to_float()); i += 1
 			_: file = args[i]
 		i += 1
+	if not in_vr:
+		library = Library.new()
+		add_child(library)
+		library.setup(scans)
+		library.chosen.connect(open)
+		get_window().files_dropped.connect(func(files: PackedStringArray) -> void: open(files[0]))
 	if server != "":
 		open_from_server(server.trim_suffix("/"), code)
 	elif file != "":
 		open(file)
 	else:
-		show_message("Keine Datei angegeben.")
+		show_message("Links einen Scan wählen\noder eine .holo-Datei ins Fenster ziehen." if library else "Keine Datei angegeben.")
 
 
 func show_message(text: String) -> void:
@@ -89,7 +100,7 @@ func open(path: String) -> void:
 		return
 	show_message("Scan wird geladen …")
 	_loading = Thread.new()
-	_loading.start(HoloFile.load_file.bind(path, BUDGET))
+	_loading.start(HoloFile.load_file.bind(path, BUDGET_HEADSET if in_vr else BUDGET_DESKTOP))
 	while _loading.is_alive():
 		await get_tree().process_frame
 	var file: HoloFile = _loading.wait_to_finish()
@@ -103,13 +114,13 @@ func open(path: String) -> void:
 	add_child(cloud)
 	cloud.setup(file)
 	teleport.setup(file.manifest)
+	(arc.mesh as ImmediateMesh).clear_surfaces()
 	var s: Dictionary = file.manifest.spawn
+	origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
 	stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
 	if file.manifest.kind == "object":
 		# Start in front of an object instead of inside it.
 		stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
-	else:
-		origin.rotation.y = s.yaw
 	show_message("")
 	print("%d von %d Splats geladen" % [file.positions.size(), file.manifest.splat_count])
 	if shot_path != "":

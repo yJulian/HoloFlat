@@ -30,6 +30,19 @@ enum Cmd {
         #[arg(long, default_value_t = server::DEFAULT_PORT)]
         port: u16,
     },
+    /// Scans auf diesem PC ansehen
+    View {
+        /// Ohne Angabe zeigt das Fenster die fertigen Scans zur Auswahl
+        file: Option<PathBuf>,
+        #[arg(long, default_value = "data")]
+        data: PathBuf,
+        /// Ordner des Viewers
+        #[arg(long, default_value = "viewer")]
+        viewer: PathBuf,
+        /// Godot-Programm, das den Viewer ausführt
+        #[arg(long, env = "HOLOFLAT_GODOT", default_value = "godot")]
+        godot: PathBuf,
+    },
     /// Eine Aufnahme zu einer .holo-Datei berechnen
     Process {
         recording: PathBuf,
@@ -64,6 +77,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Serve { data, bind, port } => serve(load_all(&cli.backends)?, data, bind, port),
+        Cmd::View { file, data, viewer, godot } => view(file, data, viewer, godot),
         Cmd::Process { recording, output, backend, max_splats, steps } => {
             let list = load_all(&cli.backends)?;
             let b = list.iter().find(|b| b.id() == backend).with_context(|| format!("Backend '{backend}' gibt es nicht"))?;
@@ -100,6 +114,21 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn view(file: Option<PathBuf>, data: PathBuf, viewer: PathBuf, godot: PathBuf) -> Result<()> {
+    anyhow::ensure!(viewer.join("project.godot").is_file(), "kein Viewer in {}", viewer.display());
+    let scans = std::path::absolute(data.join("scans"))?;
+    std::fs::create_dir_all(&scans)?;
+    let mut cmd = std::process::Command::new(&godot);
+    cmd.arg("--path").arg(&viewer).arg("--").arg("--scans").arg(scans);
+    if let Some(f) = file {
+        anyhow::ensure!(f.is_file(), "{} gibt es nicht", f.display());
+        cmd.arg(std::path::absolute(f)?);
+    }
+    let status = cmd.status().with_context(|| format!("{} lässt sich nicht starten", godot.display()))?;
+    anyhow::ensure!(status.success(), "der Viewer wurde mit einem Fehler beendet ({status})");
+    Ok(())
 }
 
 #[tokio::main]

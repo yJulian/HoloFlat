@@ -116,7 +116,7 @@ func discover() -> bool:
 					url = "http://%s:%d" % [from, int(reply.port)]
 					_lan = url
 					return true
-	error = "Kein PC gefunden. Läuft dort HoloFlat, und ist die Brille per USB oder WLAN verbunden?"
+	error = "No PC found. Is HoloFlat running there, and is the headset connected by USB or Wi-Fi?"
 	return false
 
 
@@ -124,7 +124,7 @@ func pair(code: String) -> bool:
 	var r: Variant = await call_json(HTTPClient.METHOD_POST, "/api/pair", { "code": code })
 	if not r is Dictionary:
 		if error == "":
-			error = "Koppeln fehlgeschlagen."
+			error = "Pairing failed."
 		return false
 	key = r.key
 	_save()
@@ -155,15 +155,15 @@ func _send(method: HTTPClient.Method, path: String, data: PackedByteArray, targe
 	http.queue_free()
 	status = r[1] if r[0] == HTTPRequest.RESULT_SUCCESS else 0
 	if r[0] != HTTPRequest.RESULT_SUCCESS:
-		error = "PC nicht erreichbar."
+		error = "Cannot reach the PC."
 	elif r[1] == 401:
-		error = "Bitte zuerst mit dem PC koppeln."
+		error = "Pair with the PC first."
 	elif r[1] >= 300:
 		var detail: String = r[3].get_string_from_utf8()
 		var json := JSON.new() # errors from the web framework itself are plain text
 		if json.parse(detail) == OK and json.data is Dictionary:
 			detail = str(json.data.get("error", detail))
-		error = "Der PC meldet: %s (%d)" % [detail.left(300), r[1]]
+		error = "The PC reports: %s (%d)" % [detail.left(300), r[1]]
 	return r[3] if error == "" else PackedByteArray()
 
 
@@ -250,11 +250,11 @@ func compute(folder: String, backend: String) -> String:
 		return ""
 	var base := "/api/recordings/%s" % id
 	for i in files.size():
-		progress.emit("Übertrage %d von %d" % [i + 1, files.size()], float(i) / files.size())
+		progress.emit("Sending %d of %d" % [i + 1, files.size()], float(i) / files.size())
 		for attempt in 3:
 			if await send(folder, files[i]):
 				break
-			if status == 0: # perhaps the cable was pulled and the WLAN still works
+			if status == 0: # perhaps the cable was pulled and the Wi-Fi still works
 				var problem := error
 				await get_tree().create_timer(1.0).timeout
 				await find()
@@ -268,7 +268,7 @@ func compute(folder: String, backend: String) -> String:
 		await get_tree().create_timer(2.0).timeout
 		var s: Variant = await call_json(HTTPClient.METHOD_GET, base + "/job")
 		if not s is Dictionary:
-			misses += 1 # a short WLAN gap must not throw the scan away
+			misses += 1 # a short Wi-Fi gap must not throw the scan away
 			if misses > 15:
 				return ""
 			if status == 0:
@@ -279,14 +279,14 @@ func compute(folder: String, backend: String) -> String:
 			"done":
 				return await fetch(id)
 			"failed", "cancelled":
-				error = "Berechnung fehlgeschlagen: " + s.message
+				error = "The computation failed: " + s.message
 				return ""
 			_:
 				var share: float = s.progress
 				if s.state == "queued":
-					progress.emit("Wartet, bis der PC mit einer anderen Berechnung fertig ist", -1.0)
+					progress.emit("Waiting for the PC to finish another computation", -1.0)
 				elif share > 0.0:
-					progress.emit("Der PC rechnet: %d %%" % int(share * 100.0), share)
+					progress.emit("The PC is computing: %d%%" % int(share * 100.0), share)
 				else:
-					progress.emit("Der PC rechnet", -1.0)
+					progress.emit("The PC is computing", -1.0)
 	return ""

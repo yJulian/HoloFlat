@@ -17,6 +17,7 @@ const NEW_DISTANCE := 0.25
 const IDLE_HINT := 2.5 # seconds without a useful view before saying so
 const SIZE := 1280
 const FREE_BYTES := 1 << 30
+const DEPTH_SIZE := 320 # as in depth_copy.gdshader
 
 var folder := ""
 var images := 0
@@ -38,8 +39,6 @@ var _taken: Array[Transform3D] = [] # head poses of the photos so far
 var _idle := 0.0
 var _fast := 0.0
 
-const DEPTH_SIZE := 320
-
 
 func setup(camera: XRCamera3D) -> void:
 	_camera = camera
@@ -54,20 +53,20 @@ func setup(camera: XRCamera3D) -> void:
 
 func start() -> bool:
 	if _plugin == null:
-		failed.emit("Aufnehmen geht nur auf der Quest.")
+		failed.emit("Recording only works on the Quest.")
 		return false
 	if _depth == null or not _depth.is_environment_depth_supported():
-		failed.emit("Diese Brille liefert keine Tiefendaten.")
+		failed.emit("This headset provides no depth data.")
 		return false
 	if DirAccess.open("user://").get_space_left() < FREE_BYTES:
-		failed.emit("Zu wenig Speicher frei. Es wird 1 GB gebraucht.")
+		failed.emit("Not enough free storage. 1 GB is needed.")
 		return false
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
 	folder = "user://recordings/" + stamp
 	DirAccess.make_dir_recursive_absolute(folder + "/images")
 	DirAccess.make_dir_recursive_absolute(folder + "/depth")
 	var session := FileAccess.open(folder + "/session.json", FileAccess.WRITE)
-	session.store_string(JSON.stringify({ "version": 1, "title": "Raum " + stamp.replace("T", " "), "kind": "room" }))
+	session.store_string(JSON.stringify({ "version": 1, "title": "Room " + stamp.replace("T", " "), "kind": "room" }))
 	session.close()
 	_index = FileAccess.open(folder + "/frames.jsonl", FileAccess.WRITE)
 	images = 0
@@ -114,11 +113,11 @@ func _process(delta: float) -> void:
 	_idle = 0.0 if fresh else _idle + delta
 	_fast = _fast + delta if fresh and not steady else 0.0
 	if _fast > 1.0:
-		changed.emit(images, "Etwas langsamer, sonst werden die Fotos unscharf", false)
+		changed.emit(images, "A little slower, or the photos will be blurred", false)
 	elif _idle > IDLE_HINT:
-		changed.emit(images, "Von hier ist alles aufgenommen. Geh weiter oder dreh dich.", false)
+		changed.emit(images, "Everything here is recorded. Move on or turn around.", false)
 	else:
-		changed.emit(images, "Langsam weitergehen und umschauen", true)
+		changed.emit(images, "Keep walking slowly and look around", true)
 	if _next <= 0.0 and fresh and steady:
 		_next = INTERVAL
 		_plugin.captureNext(_counter)
@@ -193,6 +192,7 @@ func _write(type: String, file: String, t: int, pose: Transform3D, extra: Dictio
 	extra.merge({ "type": type, "file": file, "pos": [pose.origin.x, pose.origin.y, pose.origin.z], "rot": [q.x, q.y, q.z, q.w] })
 	var line := JSON.stringify(extra)
 	_index.store_line("%s,\"t_ns\":%d}" % [line.left(-1), t])
+	_index.flush() # an app that is closed or crashes must not lose the recording
 	saved.emit(file)
 
 

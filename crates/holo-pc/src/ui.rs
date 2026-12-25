@@ -1,7 +1,7 @@
 //! Window that runs the server and shows what it is doing right now.
 
 use crate::backend::load_all;
-use crate::server::{self, App, JobView, ScanInfo, Snapshot, Upload};
+use crate::server::{self, App, JobState, JobView, ScanInfo, Snapshot, Upload};
 use crate::usb::Cable;
 use anyhow::Result;
 use eframe::egui::{
@@ -44,7 +44,6 @@ pub struct Options {
 /// over; unlike after `FreeConsole`, programs it starts do not open console windows either.
 #[cfg(windows)]
 pub fn leave_console() -> Result<bool> {
-    use std::os::windows::process::CommandExt;
     let mut ids = [0u32; 2];
     // SAFETY: the buffer is as long as stated.
     if unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 {
@@ -54,7 +53,10 @@ pub fn leave_console() -> Result<bool> {
     if args.is_empty() {
         args.push("ui".into());
     }
-    Command::new(std::env::current_exe()?).args(args).arg("--detached").creation_flags(NO_WINDOW).spawn()?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(args).arg("--detached");
+    crate::hide_console(&mut cmd);
+    cmd.spawn()?;
     Ok(true)
 }
 
@@ -62,9 +64,6 @@ pub fn leave_console() -> Result<bool> {
 pub fn leave_console() -> Result<bool> {
     Ok(false)
 }
-
-#[cfg(windows)]
-const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Opens the window and returns when it is closed.
 pub fn run(opt: Options) -> Result<()> {
@@ -88,33 +87,22 @@ pub fn run(opt: Options) -> Result<()> {
             Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, problem: Default::default() }))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("Das Fenster lässt sich nicht öffnen: {e}"))
+    .map_err(|e| anyhow::anyhow!("Cannot open the window: {e}"))
 }
 
 fn start(runtime: &tokio::runtime::Runtime, opt: &Options) -> Result<Arc<App>> {
-    // The port comes first: a second instance must not touch the data of the running one.
-    let listener = runtime.block_on(tokio::net::TcpListener::bind((opt.bind, opt.port))).map_err(|e| {
-        match e.kind() {
-            // Windows reports a port held exclusively by another program as forbidden.
-            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => anyhow::anyhow!(
-                "Port {} ist schon belegt. Wahrscheinlich läuft HoloFlat bereits in einem anderen Fenster. \
-                 Schließ es und versuch es dann noch einmal.",
-                opt.port
-            ),
-            _ => anyhow::anyhow!("Port {} lässt sich nicht öffnen: {e}", opt.port),
-        }
-    })?;
+    let listener = runtime.block_on(server::listen(opt.bind, opt.port))?;
     let app = App::start(opt.data.clone(), server::load_token(&opt.data)?, load_all(&opt.backends)?)?;
     let shared = app.clone();
     runtime.spawn(async move {
         if let Err(e) = server::serve(shared.clone(), listener, std::future::pending()).await {
-            shared.note(format!("Server beendet: {e:#}"));
+            shared.note(format!("Server stopped: {e:#}"));
         }
     });
     if opt.port == server::DEFAULT_PORT {
         crate::usb::watch(&app, opt.port);
     }
-    app.note("Server gestartet");
+    app.note("Server started");
     Ok(app)
 }
 
@@ -144,21 +132,23 @@ struct Lan {
 
 fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
     let mut changed = None;
-    for n in 0u64.. {
+    let mut n = 0u64;
+    loop {
         let gpu = gpu();
         target.lock().unwrap().gpu = gpu;
-        if n % 10 == 0 {
+        if n.is_multiple_of(10) {
             let lan = if bind.is_unspecified() { lan() } else { Lan { main: vec![bind], other: vec![] } };
             target.lock().unwrap().lan = lan;
         }
         // Reading every scan is only worth it when the folder has changed. A copy into the folder
         // changes it before the file is complete, hence the second look.
         let now = std::fs::metadata(server::scan_folder(data)).and_then(|m| m.modified()).ok();
-        if now != changed || n % 30 == 0 {
+        if now != changed || n.is_multiple_of(30) {
             changed = now;
             let scans = server::scans(data).unwrap_or_default();
             target.lock().unwrap().scans = scans;
         }
+        n += 1;
         std::thread::sleep(Duration::from_secs(1));
     }
 }
@@ -166,8 +156,7 @@ fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
 fn gpu() -> Option<Gpu> {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args(["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, NO_WINDOW);
+    crate::hide_console(&mut cmd);
     let out = String::from_utf8(cmd.output().ok()?.stdout).ok()?;
     let mut f = out.lines().next()?.split(", ");
     let name = f.next()?.trim_start_matches("NVIDIA ").to_string();
@@ -226,7 +215,7 @@ impl eframe::App for Window {
         let ctx = ui.ctx().clone();
         let snap = self.server.as_ref().ok().map(|app| app.snapshot());
         let polled = self.polled.lock().unwrap().clone();
-        let computing = snap.as_ref().is_some_and(|s| s.jobs.iter().any(open));
+        let computing = snap.as_ref().is_some_and(|s| s.jobs.iter().any(|j| j.status.state.is_open()));
         let receiving = snap.as_ref().and_then(upload).is_some_and(|u| u.last.elapsed() < STUCK);
 
         Frame::new().fill(BACK).inner_margin(20.0).show(ui, |ui| {
@@ -288,7 +277,7 @@ impl Window {
     fn headline(&mut self, ui: &mut Ui, snap: Option<&Snapshot>) {
         let (color, title, detail) = match (snap, &self.server) {
             (Some(s), _) => state(s, self.hidden_error),
-            (None, Err(e)) => (ALERT, "Der Server läuft nicht".into(), format!("{e:#}")),
+            (None, Err(e)) => (ALERT, "The server is not running".into(), format!("{e:#}")),
             (None, Ok(_)) => return,
         };
         ui.horizontal(|ui| {
@@ -300,7 +289,7 @@ impl Window {
         ui.add(Label::new(RichText::new(detail).color(WEAK)).wrap());
         if snap.is_none() {
             ui.add_space(8.0);
-            if accent_button(ui, "Erneut versuchen").clicked() {
+            if accent_button(ui, "Try again").clicked() {
                 self.server = start(&self.runtime, &self.opt);
             }
         }
@@ -308,8 +297,8 @@ impl Window {
 
     fn activity(&mut self, ui: &mut Ui, s: &Snapshot) {
         let Ok(app) = &self.server else { return };
-        card(ui, "Aktuell", |_| {}, |ui| {
-            let (up, running) = (upload(s), s.jobs.iter().find(|j| j.status.state == "running"));
+        card(ui, "Now", |_| {}, |ui| {
+            let (up, running) = (upload(s), s.jobs.iter().find(|j| j.status.state == JobState::Running));
             if let Some(u) = up {
                 upload_row(ui, u);
             }
@@ -321,33 +310,33 @@ impl Window {
                     app.cancel(&j.id);
                 }
             }
-            let failed = s.jobs.iter().filter(|j| j.status.state == "failed").max_by_key(|j| j.ended);
+            let failed = s.jobs.iter().filter(|j| j.status.state == JobState::Failed).max_by_key(|j| j.ended);
             let failed = failed.filter(|j| j.ended != self.hidden_error);
-            let ended = last_ended(s).filter(|j| j.status.state == "done");
+            let ended = last_ended(s).filter(|j| j.status.state == JobState::Done);
             if up.is_none() && running.is_none() {
                 match ended {
                     Some(j) => {
                         ui.add(Label::new(strong(&j.title, 15.0)).truncate());
                         let time = j.started.zip(j.ended).map_or(String::new(), |(a, b)| format!(" in {}", span(b - a)));
-                        ui.label(RichText::new(format!("Fertig berechnet{time}")).color(WEAK));
+                        ui.label(RichText::new(format!("Computed{time}")).color(WEAK));
                     }
                     None if failed.is_none() => {
-                        ui.label(RichText::new("Gerade läuft nichts. Nimm in der Brille einen Raum auf und schick ihn an diesen PC.").color(WEAK));
+                        ui.label(RichText::new("Nothing is running. Record a room with the headset and send it to this PC.").color(WEAK));
                     }
                     None => {}
                 }
             }
-            for j in s.jobs.iter().filter(|j| j.status.state == "queued") {
+            for j in s.jobs.iter().filter(|j| j.status.state == JobState::Queued) {
                 ui.add_space(10.0);
-                row(ui, |ui| button(ui, "Entfernen").clicked().then(|| app.cancel(&j.id)), |ui| {
-                    ui.add(Label::new(format!("Wartet: {}", j.title)).truncate());
+                row(ui, |ui| button(ui, "Remove").clicked().then(|| app.cancel(&j.id)), |ui| {
+                    ui.add(Label::new(format!("Waiting: {}", j.title)).truncate());
                 });
             }
             if let Some(j) = failed {
                 ui.add_space(12.0);
                 Frame::new().fill(ALERT.gamma_multiply(0.10)).corner_radius(10).inner_margin(12.0).show(ui, |ui| {
-                    row(ui, |ui| button(ui, "Ausblenden").clicked().then(|| self.hidden_error = j.ended), |ui| {
-                        ui.add(Label::new(strong(format!("Fehlgeschlagen: {}", j.title), 14.0).color(ALERT)).truncate());
+                    row(ui, |ui| button(ui, "Dismiss").clicked().then(|| self.hidden_error = j.ended), |ui| {
+                        ui.add(Label::new(strong(format!("Failed: {}", j.title), 14.0).color(ALERT)).truncate());
                     });
                     ScrollArea::vertical().id_salt("error").max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
                         ui.add(Label::new(RichText::new(&j.status.message).size(13.0)).wrap());
@@ -360,17 +349,17 @@ impl Window {
     fn scans(&self, ui: &mut Ui, scans: &[ScanInfo], bottom: f32) {
         let folder = server::scan_folder(&self.opt.data);
         let open_folder = |ui: &mut Ui| {
-            if button(ui, "Ordner öffnen").clicked() {
+            if button(ui, "Open folder").clicked() {
                 let result = std::path::absolute(&folder).and_then(|f| Command::new("explorer").arg(f).spawn());
-                *self.problem.lock().unwrap() = result.err().map(|e| format!("Der Ordner lässt sich nicht öffnen: {e}"));
+                *self.problem.lock().unwrap() = result.err().map(|e| format!("Cannot open the folder: {e}"));
             }
         };
-        card(ui, "Fertige Scans", open_folder, |ui| {
+        card(ui, "Finished scans", open_folder, |ui| {
             if let Some(p) = &*self.problem.lock().unwrap() {
                 ui.add(Label::new(RichText::new(p).color(ALERT)).wrap());
             }
             if scans.is_empty() {
-                ui.label(RichText::new("Noch keine. Fertige Räume erscheinen hier und in der Brille.").color(WEAK));
+                ui.label(RichText::new("None yet. Finished rooms appear here and in the headset.").color(WEAK));
             }
             ui.add_space(4.0);
             fill(ui, bottom, 48.0, "scans", |ui| {
@@ -381,11 +370,11 @@ impl Window {
                         ui.painter().rect_filled(r, 0.0, LINE);
                         ui.add_space(4.0);
                     }
-                    row(ui, |ui| if accent_button(ui, "Ansehen").clicked() { self.view(&s.id) }, |ui| {
+                    row(ui, |ui| if accent_button(ui, "View").clicked() { self.view(&s.id) }, |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.add(Label::new(strong(&s.title, 14.5)).truncate());
-                            let detail = format!("{}  ·  {}  ·  {} Splats", date(s.created_unix), size(s.bytes), thousands(s.splat_count));
+                            let detail = format!("{}  ·  {}  ·  {} splats", date(s.created_unix), size(s.bytes), thousands(s.splat_count));
                             ui.add(Label::new(RichText::new(detail).size(12.5).color(WEAK)).truncate());
                         });
                     });
@@ -401,7 +390,7 @@ impl Window {
         *problem.lock().unwrap() = None;
         std::thread::spawn(move || {
             if let Err(e) = crate::view(Some(&file), &data, &viewer, &godot) {
-                *problem.lock().unwrap() = Some(format!("Ansehen geht nicht: {e:#}"));
+                *problem.lock().unwrap() = Some(format!("Cannot show the scan: {e:#}"));
             }
         });
     }
@@ -410,13 +399,13 @@ impl Window {
         let frame = Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(14).inner_margin(22.0);
         let dialog = egui::Modal::new(Id::unique("close")).frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(strong("Es wird noch gerechnet", 18.0));
+            ui.label(strong("Still computing", 18.0));
             ui.add_space(4.0);
-            ui.label(RichText::new("Wenn du HoloFlat jetzt beendest, geht diese Berechnung verloren. Die Aufnahme bleibt erhalten.").color(WEAK));
+            ui.label(RichText::new("If you quit HoloFlat now, this computation is lost. The recording is kept.").color(WEAK));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                let stay = accent_button(ui, "Weiterrechnen").clicked();
-                (stay, button(ui, "Abbrechen und beenden").clicked())
+                let stay = accent_button(ui, "Keep computing").clicked();
+                (stay, button(ui, "Cancel and quit").clicked())
             })
             .inner
         });
@@ -439,10 +428,6 @@ impl Window {
     }
 }
 
-fn open(j: &JobView) -> bool {
-    matches!(j.status.state, "queued" | "running")
-}
-
 fn upload(s: &Snapshot) -> Option<&Upload> {
     s.upload.as_ref().filter(|u| u.last.elapsed() < OLD)
 }
@@ -453,49 +438,49 @@ fn last_ended(s: &Snapshot) -> Option<&JobView> {
 
 /// Colour, headline and explanation of what is happening right now.
 fn state(s: &Snapshot, hidden_error: Option<Instant>) -> (Color32, String, String) {
-    if let Some(j) = s.jobs.iter().find(|j| j.status.state == "running") {
+    if let Some(j) = s.jobs.iter().find(|j| j.status.state == JobState::Running) {
         if j.cancelling {
-            return (WEAK, format!("Wird abgebrochen: {}", short(&j.title, 30)), "Das dauert nur einen Moment.".into());
+            return (WEAK, format!("Cancelling: {}", short(&j.title, 30)), "This only takes a moment.".into());
         }
         let rest = j.pace.rest().map_or(String::new(), |d| format!(", {}", about(d)));
-        let title = format!("Berechnet: {}{}{rest}", short(&j.title, 22), share(", ", j.status.progress));
-        return (ACCENT, title, "Du kannst die Brille solange absetzen. Der fertige Raum erscheint dort von selbst in der Liste.".into());
+        let title = format!("Computing: {}{}{rest}", short(&j.title, 22), share(", ", j.status.progress));
+        return (ACCENT, title, "You can take the headset off meanwhile. The finished room appears in its list on its own.".into());
     }
     if let Some(u) = upload(s) {
         if u.live {
-            let title = format!("Aufnahme läuft, {} Dateien empfangen", u.received);
-            return (ACCENT, title, "Die Brille überträgt die Bilder schon während der Aufnahme.".into());
+            let title = format!("Recording, {} files received", u.received);
+            return (ACCENT, title, "The headset sends the photos while it is still recording.".into());
         }
         let title = match u.total {
-            Some(t) => format!("Empfange Aufnahme, Datei {} von {t}", u.received),
-            None => format!("Empfange Aufnahme, bisher {} Dateien", u.received),
+            Some(t) => format!("Receiving recording, file {} of {t}", u.received),
+            None => format!("Receiving recording, {} files so far", u.received),
         };
         return if u.last.elapsed() < STUCK {
-            (ACCENT, title, "Lass die Brille an und verbunden, bis alles übertragen ist.".into())
+            (ACCENT, title, "Keep the headset on and connected until everything has arrived.".into())
         } else if u.total == Some(u.received) {
-            (ACCENT, "Aufnahme vollständig empfangen".into(), "Die Berechnung startet, sobald die Brille sie anfordert.".into())
+            (ACCENT, "Recording received completely".into(), "The computation starts as soon as the headset asks for it.".into())
         } else {
             let since = span(u.last.elapsed());
-            (ALERT, "Die Übertragung stockt".into(), format!("Seit {since} kam nichts mehr an. Ist die Brille noch an und verbunden?"))
+            (ALERT, "The transfer has stalled".into(), format!("Nothing has arrived for {since}. Is the headset still on and connected?"))
         };
     }
     match last_ended(s) {
-        Some(j) if j.status.state == "failed" && j.ended != hidden_error => {
+        Some(j) if j.status.state == JobState::Failed && j.ended != hidden_error => {
             let first = j.status.message.lines().next().unwrap_or_default();
-            (ALERT, format!("Fehler: {first}"), format!("„{}“ konnte nicht berechnet werden. Die Aufnahme ist noch da.", short(&j.title, 40)))
+            (ALERT, format!("Error: {first}"), format!("“{}” could not be computed. The recording is still there.", short(&j.title, 40)))
         }
-        Some(j) if j.status.state == "done" && j.ended.is_some_and(|t| t.elapsed() < OLD) => {
-            (ACCENT, "Fertig".into(), format!("„{}“ kannst du jetzt in der Brille oder hier ansehen.", short(&j.title, 40)))
+        Some(j) if j.status.state == JobState::Done && j.ended.is_some_and(|t| t.elapsed() < OLD) => {
+            (ACCENT, "Finished".into(), format!("You can now view “{}” in the headset or here.", short(&j.title, 40)))
         }
-        _ => (ACCENT, "Bereit, warte auf die Brille".into(), "Der Server läuft. Dieses Fenster muss offen bleiben, solange du scannst.".into()),
+        _ => (ACCENT, "Ready, waiting for the headset".into(), "The server is running. Keep this window open while you scan.".into()),
     }
 }
 
 fn upload_row(ui: &mut Ui, u: &Upload) {
     ui.add(Label::new(strong(&u.title, 15.0)).truncate());
     let count = match u.total {
-        Some(t) => format!("{} von {t} Dateien", u.received),
-        None => format!("{} Dateien", u.received),
+        Some(t) => format!("{} of {t} files", u.received),
+        None => format!("{} files", u.received),
     };
     if let Some(t) = u.total {
         bar(ui, u.received as f32 / t as f32);
@@ -503,22 +488,22 @@ fn upload_row(ui: &mut Ui, u: &Upload) {
     let live = u.last.elapsed() < STUCK;
     let rest = u.pace.rest().filter(|_| live).map_or(String::new(), |d| format!("  ·  {}", about(d)));
     let time = span(u.last - u.started);
-    ui.label(RichText::new(format!("Empfangen: {count}, {}  ·  {time}{rest}", size(u.bytes))).color(WEAK));
+    ui.label(RichText::new(format!("Received: {count}, {}  ·  {time}{rest}", size(u.bytes))).color(WEAK));
 }
 
 /// True if the job should be cancelled.
 fn job_row(ui: &mut Ui, j: &JobView) -> bool {
     let stop = |ui: &mut Ui| match j.cancelling {
-        true => ui.add_enabled(false, egui::Button::new("Wird abgebrochen")).clicked(),
-        false => button(ui, "Abbrechen").clicked(),
+        true => ui.add_enabled(false, egui::Button::new("Cancelling")).clicked(),
+        false => button(ui, "Cancel").clicked(),
     };
     let clicked = row(ui, stop, |ui| {
         ui.add(Label::new(strong(&j.title, 15.0)).truncate());
     });
     bar(ui, j.status.progress);
-    let time = j.started.map_or(String::new(), |t| format!("  ·  läuft seit {}", span(t.elapsed())));
+    let time = j.started.map_or(String::new(), |t| format!("  ·  running for {}", span(t.elapsed())));
     let rest = j.pace.rest().map_or(String::new(), |d| format!("  ·  {}", about(d)));
-    let done = if j.status.progress > 0.0 { share("", j.status.progress) } else { "Dauer noch unbekannt".into() };
+    let done = if j.status.progress > 0.0 { share("", j.status.progress) } else { "Duration not known yet".into() };
     ui.label(RichText::new(format!("{done}{time}{rest}")).color(WEAK));
     if !j.status.message.is_empty() {
         ui.add(Label::new(RichText::new(&j.status.message).size(12.5).color(WEAK)).truncate());
@@ -527,12 +512,12 @@ fn job_row(ui: &mut Ui, j: &JobView) -> bool {
 }
 
 fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
-    card(ui, "Verbindung", |_| {}, |ui| {
+    card(ui, "Connection", |_| {}, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                caption(ui, "IP-Adresse dieses PCs");
+                caption(ui, "IP address of this PC");
                 if lan.main.is_empty() {
-                    ui.label(RichText::new("Kein WLAN oder LAN").color(ALERT));
+                    ui.label(RichText::new("No Wi-Fi or LAN").color(ALERT));
                 }
                 for ip in &lan.main {
                     ui.label(strong(ip.to_string(), 19.0));
@@ -546,33 +531,32 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
         });
         if !lan.other.is_empty() {
             let list: Vec<String> = lan.other.iter().map(IpAddr::to_string).collect();
-            let text = format!("Virtuelle Netze und VPN: {}", list.join(", "));
+            let text = format!("Virtual networks and VPN: {}", list.join(", "));
             ui.add(Label::new(RichText::new(text).size(12.0).color(WEAK)).truncate());
         }
         ui.add_space(8.0);
-        caption(ui, "Kopplungscode");
+        caption(ui, "Pairing code");
         let (a, b) = s.code.split_at(3);
         ui.label(strong(format!("{a} {b}"), 34.0).color(ACCENT));
         ui.add_space(6.0);
         let (color, text) = match &s.contact {
             None => (
                 WEAK,
-                "Noch keine Brille gemeldet. Steck sie per USB an oder bring sie ins selbe WLAN."
-                    .to_string(),
+                "No headset seen yet. Plug it in over USB or bring it into the same Wi-Fi.".to_string(),
             ),
             Some(c) => {
                 let recent = c.at.elapsed() < Duration::from_secs(30);
-                let who = if c.paired { "Brille gekoppelt" } else { "Gerät gefunden, noch nicht gekoppelt" };
-                let when = if recent { "gerade aktiv".into() } else { format!("zuletzt vor {}", span(c.at.elapsed())) };
+                let who = if c.paired { "Headset paired" } else { "Device found, not paired yet" };
+                let when = if recent { "active now".into() } else { format!("last seen {} ago", span(c.at.elapsed())) };
                 let ip = c.from.map_or(String::new(), |ip| {
-                    if ip.is_loopback() { ", über USB".into() } else { format!(" ({ip})") }
+                    if ip.is_loopback() { ", over USB".into() } else { format!(" ({ip})") }
                 });
                 (if recent { ACCENT } else { WEAK }, format!("{who}, {when}{ip}"))
             }
         };
         let cable = match s.cable {
-            Cable::Ready => Some((ACCENT, "USB-Kabel: Brille angeschlossen und bereit")),
-            Cable::Refused => Some((ALERT, "USB-Kabel: Bestätige in der Brille „USB-Debugging zulassen“.")),
+            Cable::Ready => Some((ACCENT, "USB cable: headset connected and ready")),
+            Cable::Refused => Some((ALERT, "USB cable: confirm “Allow USB debugging” in the headset.")),
             Cable::None => None,
         };
         for (color, text) in cable.map(|(c, t)| (c, t.to_string())).into_iter().chain([(color, text)]) {
@@ -586,11 +570,11 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
 }
 
 fn gpu_card(ui: &mut Ui, g: &Gpu) {
-    card(ui, "Grafikkarte", |_| {}, |ui| {
+    card(ui, "Graphics card", |_| {}, |ui| {
         ui.add(Label::new(strong(&g.name, 14.0)).truncate());
-        let memory = format!("{:.1} von {:.0} GB", g.used_mib / 1024.0, g.total_mib / 1024.0).replace('.', ",");
+        let memory = format!("{:.1} of {:.0} GB", g.used_mib / 1024.0, g.total_mib / 1024.0);
         for (name, value, part) in
-            [("Auslastung", format!("{:.0} %", g.load), g.load / 100.0), ("Speicher", memory, g.used_mib / g.total_mib)]
+            [("Load", format!("{:.0}%", g.load), g.load / 100.0), ("Memory", memory, g.used_mib / g.total_mib)]
         {
             ui.add_space(2.0);
             row(ui, |ui| ui.label(RichText::new(value).size(13.0)), |ui| caption(ui, name));
@@ -600,7 +584,7 @@ fn gpu_card(ui: &mut Ui, g: &Gpu) {
 }
 
 fn log(ui: &mut Ui, s: &Snapshot, bottom: f32) {
-    card(ui, "Verlauf", |_| {}, |ui| {
+    card(ui, "Activity", |_| {}, |ui| {
         fill(ui, bottom, 48.0, "log", |ui| {
             for (at, text) in s.log.iter().rev() {
                 ui.horizontal_top(|ui| {
@@ -737,9 +721,9 @@ fn icon() -> egui::IconData {
 
 // ---- numbers as text ----
 
-/// Nothing at 0: some backends never report progress, and "0 %" would look stuck.
+/// Nothing at 0: some backends never report progress, and "0%" would look stuck.
 fn share(before: &str, p: f32) -> String {
-    if p > 0.0 { format!("{before}{} %", percent(p)) } else { String::new() }
+    if p > 0.0 { format!("{before}{}%", percent(p)) } else { String::new() }
 }
 
 fn percent(p: f32) -> u32 {
@@ -756,9 +740,9 @@ fn span(d: Duration) -> String {
 
 fn about(d: Duration) -> String {
     match d.as_secs() {
-        s @ 0..=54 => format!("noch etwa {} s", (s / 5 + 1) * 5),
-        s @ 55..=5399 => format!("noch etwa {} min", (s + 30) / 60),
-        s => format!("noch etwa {} h", (s + 1800) / 3600),
+        s @ 0..=54 => format!("about {} s left", (s / 5 + 1) * 5),
+        s @ 55..=5399 => format!("about {} min left", (s + 30) / 60),
+        s => format!("about {} h left", (s + 1800) / 3600),
     }
 }
 
@@ -766,7 +750,7 @@ fn size(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
         m if m < 1.0 => format!("{} KB", bytes / 1000),
         m if m < 1000.0 => format!("{m:.0} MB"),
-        m => format!("{:.1} GB", m / 1000.0).replace('.', ","),
+        m => format!("{:.1} GB", m / 1000.0),
     }
 }
 
@@ -774,8 +758,8 @@ fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push('.');
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
         }
         out.push(c);
     }
@@ -796,7 +780,7 @@ fn clock(t: SystemTime) -> String {
 fn date(unix: u64) -> String {
     let t = chrono::DateTime::<chrono::Local>::from(SystemTime::UNIX_EPOCH + Duration::from_secs(unix));
     let today = t.date_naive() == chrono::Local::now().date_naive();
-    t.format(if today { "Heute, %H:%M" } else { "%d.%m.%Y, %H:%M" }).to_string()
+    t.format(if today { "Today, %H:%M" } else { "%-d %b %Y, %H:%M" }).to_string()
 }
 
 #[cfg(test)]
@@ -847,7 +831,7 @@ mod tests {
             .body(axum::body::Body::from(r#"{"backend":"endless"}"#))
             .unwrap();
         assert!(runtime.block_on(server::router(app.clone()).oneshot(start)).unwrap().status().is_success());
-        while app.snapshot().jobs[0].status.state == "queued" {
+        while app.snapshot().jobs[0].status.state == JobState::Queued {
             std::thread::sleep(Duration::from_millis(5));
         }
 
@@ -888,6 +872,9 @@ mod tests {
                 let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut window, ui, &mut frame));
                 out.textures_delta.clear();
             }
+            if app.snapshot().jobs[0].cancelling {
+                break; // further down are buttons that open other programs
+            }
         }
         // Read before stop(), which cancels as well.
         let cancelled = app.snapshot().jobs[0].cancelling;
@@ -895,16 +882,16 @@ mod tests {
         let state = app.snapshot().jobs[0].status.state;
         let _ = std::fs::remove_dir_all(data);
         assert!(cancelled);
-        assert_eq!(state, "cancelled");
+        assert_eq!(state, JobState::Cancelled);
     }
 
     #[test]
     fn numbers_read_well() {
-        assert_eq!(thousands(1_234_567), "1.234.567");
+        assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(999), "999");
         assert_eq!(span(Duration::from_secs(80)), "1:20 min");
-        assert_eq!(about(Duration::from_secs(3)), "noch etwa 5 s");
-        assert_eq!(about(Duration::from_secs(80)), "noch etwa 1 min");
-        assert_eq!(short("Küche und Bad", 5), "Küche…");
+        assert_eq!(about(Duration::from_secs(3)), "about 5 s left");
+        assert_eq!(about(Duration::from_secs(80)), "about 1 min left");
+        assert_eq!(short("Café and bar", 5), "Café…");
     }
 }

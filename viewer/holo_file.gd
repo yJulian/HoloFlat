@@ -20,22 +20,22 @@ static func load_file(path: String, budget: int) -> HoloFile:
 	var h := HoloFile.new()
 	var zip := ZIPReader.new()
 	if zip.open(path) != OK:
-		h.error = "Datei kann nicht geöffnet werden: " + path
+		h.error = "Cannot open the file: " + path
 		return h
 	var parsed: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
 	if not parsed is Dictionary or parsed.get("format") != "holoflat":
-		h.error = "Das ist keine HoloFlat-Datei."
+		h.error = "This is not a HoloFlat file."
 	elif int(parsed.get("version", 0)) != 1:
-		h.error = "Die Datei braucht eine neuere HoloFlat-Version."
+		h.error = "The file needs a newer version of HoloFlat."
 	else:
 		h.manifest = parsed
 		var share := minf(1.0, float(budget) / maxf(1.0, parsed.splat_count))
 		for c: Dictionary in parsed.chunks:
 			if not h._decode(zip.read_file(c.file), share):
-				h.error = "Die Datei ist beschädigt (%s)." % c.file
+				h.error = "The file is damaged (%s)." % c.file
 				break
 		if h.error == "" and h.positions.is_empty():
-			h.error = "Die Datei enthält keine Splats."
+			h.error = "The file contains no splats."
 	zip.close()
 	return h
 

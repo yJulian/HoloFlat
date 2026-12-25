@@ -132,7 +132,7 @@ impl Recording {
     pub fn read_depth(&self, f: &DepthFrame) -> Result<Vec<u16>> {
         let raw = std::fs::read(self.dir.join(&f.file))?;
         ensure!(raw.len() == (f.w * f.h * 2) as usize, "{} has the wrong size", f.file);
-        Ok(raw.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect())
+        Ok(raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
     }
 
     /// Image taken closest in time.

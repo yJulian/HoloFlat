@@ -6,6 +6,10 @@ use glam::{Quat, Vec3};
 use std::io::{BufRead, Read, Write};
 
 const SH_C0: f32 = 0.282_094_8;
+const PROPERTIES: [&str; 14] = [
+    "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2",
+    "rot_0", "rot_1", "rot_2", "rot_3",
+];
 
 /// Reads a binary little-endian splat PLY. Broken splats (NaN, zero rotation) are dropped.
 pub fn read(mut input: impl BufRead) -> Result<Vec<Splat>> {
@@ -56,12 +60,8 @@ pub fn read(mut input: impl BufRead) -> Result<Vec<Splat>> {
             .map(|p| p.1)
             .with_context(|| format!("PLY has no float property '{name}', so it is not a splat file"))
     };
-    let names = [
-        "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2",
-        "rot_0", "rot_1", "rot_2", "rot_3",
-    ];
-    let mut offs = [0usize; 14];
-    for (o, n) in offs.iter_mut().zip(names) {
+    let mut offs = [0usize; PROPERTIES.len()];
+    for (o, n) in offs.iter_mut().zip(PROPERTIES) {
         *o = find(n)?;
     }
 
@@ -87,10 +87,7 @@ pub fn read(mut input: impl BufRead) -> Result<Vec<Splat>> {
 
 pub fn write(mut out: impl Write, splats: &[Splat]) -> Result<()> {
     write!(out, "ply\nformat binary_little_endian 1.0\nelement vertex {}\n", splats.len())?;
-    for p in [
-        "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2",
-        "rot_0", "rot_1", "rot_2", "rot_3",
-    ] {
+    for p in PROPERTIES {
         writeln!(out, "property float {p}")?;
     }
     writeln!(out, "end_header")?;

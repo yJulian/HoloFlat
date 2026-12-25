@@ -15,9 +15,9 @@ func setup(folder: String) -> void:
 	add_child(panel)
 	var box := VBoxContainer.new()
 	panel.add_child(box)
-	_button(box, "Datei öffnen …", _pick)
+	_button(box, "Open file …", _pick)
 	if folder != "":
-		_button(box, "Aktualisieren", refresh)
+		_button(box, "Refresh", refresh)
 		var scroll := ScrollContainer.new()
 		scroll.custom_minimum_size = Vector2(260, 220)
 		scroll.add_child(_list)
@@ -40,7 +40,7 @@ func refresh() -> void:
 		_button(_list, "%s (%s)" % [e[1], day], func() -> void: chosen.emit(_folder.path_join(e[2])))
 	if found.is_empty():
 		var empty := Label.new()
-		empty.text = "Noch keine fertigen Scans"
+		empty.text = "No finished scans yet"
 		_list.add_child(empty)
 
 
@@ -63,8 +63,8 @@ func _button(parent: Node, text: String, action: Callable) -> void:
 
 
 func _pick() -> void:
-	DisplayServer.file_dialog_show("Scan öffnen", _folder, "", false,
-			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, ["*.holo;HoloFlat-Scan"],
+	DisplayServer.file_dialog_show("Open scan", _folder, "", false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, ["*.holo;HoloFlat scan"],
 			func(ok: bool, paths: PackedStringArray, _filter: int) -> void:
 				if ok:
 					chosen.emit(paths[0]))

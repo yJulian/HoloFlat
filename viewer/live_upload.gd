@@ -46,8 +46,11 @@ func finish() -> void:
 	_open = false
 
 
-## The recording is thrown away.
-func discard() -> void:
+## The recording is thrown away. One made without a PC was never sent, and then the last upload
+## belongs to an earlier recording, which must stay.
+func discard(folder: String) -> void:
+	if folder != _folder:
+		return
 	_run += 1
 	_open = false
 	state = OFF
@@ -65,9 +68,9 @@ func settle(folder: String) -> void:
 
 func text() -> String:
 	match state:
-		SENDING: return "%d von %d Dateien auf dem PC" % [sent, total]
-		WAITING: return "PC nicht erreichbar, die Aufnahme läuft weiter"
-	return "erst nach der Aufnahme"
+		SENDING: return "%d of %d files on the PC" % [sent, total]
+		WAITING: return "cannot reach the PC, recording continues"
+	return "after the recording"
 
 
 func _loop(run: int) -> void:

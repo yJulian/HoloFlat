@@ -221,7 +221,7 @@ func _build_frame() -> void:
 	head.add_child(_pill)
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	column.add_child(_body)
-	set_pc("PC suchen", MUTED)
+	set_pc("Looking for PC", MUTED)
 
 
 ## Connection state in the top right corner.
@@ -258,8 +258,8 @@ func show_home(actions: Dictionary, counts: Dictionary, resume: Callable) -> int
 	big.alignment = BoxContainer.ALIGNMENT_CENTER
 	big.add_theme_constant_override("separation", 18)
 	big.add_child(_icon("camera", 130, ACCENT))
-	big.add_child(label("Raum aufnehmen", 44))
-	big.add_child(label("Geh langsam durchs Zimmer. Fotos entstehen von selbst, wenn es etwas Neues zu sehen gibt.", 27, MUTED))
+	big.add_child(label("Record a room", 44))
+	big.add_child(label("Walk slowly through the room. Photos are taken on their own whenever there is something new to see.", 27, MUTED))
 	row.add_child(_card(big, actions.record, 0))
 
 	var side := VBoxContainer.new()
@@ -267,13 +267,13 @@ func show_home(actions: Dictionary, counts: Dictionary, resume: Callable) -> int
 	side.add_theme_constant_override("separation", 24)
 	row.add_child(side)
 	for c: Button in [
-			_row_card("cube", "Scans ansehen", "%d auf dieser Brille" % counts.scans, actions.scans, 0),
-			_row_card("film", "Aufnahmen", "%d noch nicht berechnet" % counts.recordings, actions.recordings, 0),
-			_row_card("folder", "Datei öffnen", "Speicher oder USB-Stick", actions.file, 0)]:
+			_row_card("cube", "View scans", "%d on this headset" % counts.scans, actions.scans, 0),
+			_row_card("film", "Recordings", "%d not computed yet" % counts.recordings, actions.recordings, 0),
+			_row_card("folder", "Open file", "Storage or USB stick", actions.file, 0)]:
 		c.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		side.add_child(c)
 	if resume.is_valid():
-		column.add_child(button("Zurück zum Scan", resume, true))
+		column.add_child(button("Back to the scan", resume, true))
 	return _start("HoloFlat", column)
 
 

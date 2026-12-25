@@ -63,7 +63,7 @@ class HeadsetCameras(
                     "elapsed=${SystemClock.elapsedRealtimeNanos()} mono=${System.nanoTime()}")
                 manager.openCamera(id, callback(eye), handler)
             }
-            if (eyes.isEmpty()) failed("Keine Kamera gefunden")
+            if (eyes.isEmpty()) failed("No camera found")
         } catch (e: Exception) {
             Log.e(HoloQuest.TAG, "open failed", e)
             failed(e.message ?: e.toString())
@@ -114,7 +114,7 @@ class HeadsetCameras(
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) =
-                    failed("Kamera ${eye.name} lässt sich nicht starten")
+                    failed("Cannot start the ${eye.name} camera")
             }, handler)
         }
 
@@ -122,7 +122,7 @@ class HeadsetCameras(
 
         override fun onError(device: CameraDevice, error: Int) {
             device.close()
-            failed("Kamerafehler $error (${eye.name})")
+            failed("Camera error $error (${eye.name})")
         }
     }
 

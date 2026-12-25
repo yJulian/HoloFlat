@@ -1,11 +1,9 @@
 /target
 /data
 /viewer/.godot
-/viewer/*.holo
 /demo
 *.holo
 /tools
-/viewer/android/build
 /viewer/build
 /quest-plugin/.gradle
 /quest-plugin/build

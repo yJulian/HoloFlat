@@ -1,72 +1,72 @@
-# Formate und Schnittstelle, Version 1
+# Formats and interface, version 1
 
-Einheiten sind Meter. Koordinaten sind rechtshändig mit +Y nach oben, Kameras blicken entlang
-ihrer lokalen -Z-Achse (OpenXR). Zahlen sind little-endian, Quaternionen stehen als x, y, z, w.
+Units are metres. Coordinates are right-handed with +Y up, and cameras look along their local -Z axis
+(OpenXR). Numbers are little-endian, quaternions are stored as x, y, z, w.
 
 ## `.holo`
 
-Ein ZIP, dessen Einträge unkomprimiert sind. So lässt sich jeder Teil per Byte-Bereich lesen, und
-die Datei bleibt auch ohne HoloFlat zu öffnen.
+A ZIP whose entries are uncompressed. Any part can therefore be read by byte range, and the file can be
+opened without HoloFlat.
 
-- `mimetype`: `application/x-holoflat`, immer der erste Eintrag
-- `manifest.json`: Titel, Art (`room` oder `object`), Grenzen, Startpunkt, begehbare Bodenzellen,
-  Liste der Blöcke
-- `splats/NNNNN.hsp`: je ein Würfel von 2 m Kantenlänge
+- `mimetype`: `application/x-holoflat`, always the first entry
+- `manifest.json`: title, kind (`room` or `object`), bounds, starting point, walkable floor cells,
+  list of chunks
+- `splats/NNNNN.hsp`: one cube with an edge length of 2 m each
 
-Leser lehnen Dateien mit höherer `version` ab und ignorieren unbekannte Felder und Einträge.
+Readers reject files with a higher `version` and ignore unknown fields and entries.
 
-### Block (HSP1)
+### Chunk (HSP1)
 
-| Byte | Inhalt |
+| Byte | Content |
 | --- | --- |
 | 0 | `HSP1` |
-| 4 | Anzahl, u32 |
-| 8, 20 | kleinste und größte Position, je 3 x f32 |
-| 32, 36 | kleinster und größter Logarithmus der Größe, f32 |
-| 40 | Splats zu je 20 Byte |
+| 4 | Count, u32 |
+| 8, 20 | Smallest and largest position, 3 x f32 each |
+| 32, 36 | Smallest and largest logarithm of the scale, f32 |
+| 40 | Splats of 20 bytes each |
 
-| Byte im Splat | Inhalt |
+| Byte in the splat | Content |
 | --- | --- |
-| 0 | Position, 3 x u16, linear zwischen den Grenzen |
-| 6 | Rotation, 48 Bit: Index der größten Komponente (Bit 45 bis 46), dann die übrigen drei zu je 15 Bit zwischen -√½ und √½ |
-| 12 | Farbe RGB, sRGB, 3 x u8 |
-| 15 | Deckkraft, u8 |
-| 16 | Größe, 3 x u8, logarithmisch zwischen den Grenzen |
+| 0 | Position, 3 x u16, linear between the bounds |
+| 6 | Rotation, 48 bits: index of the largest component (bits 45 to 46), then the other three with 15 bits each between -√½ and √½ |
+| 12 | Colour RGB, sRGB, 3 x u8 |
+| 15 | Opacity, u8 |
+| 16 | Scale, 3 x u8, logarithmic between the bounds |
 | 19 | 0 |
 
-Die Splats stehen nach sichtbarer Wirkung sortiert. Jeder Anfang eines Blocks ist damit eine
-gröbere Fassung, und ein Gerät liest nur so viel, wie es darstellen kann.
+The splats are sorted by visual importance. Every prefix of a chunk is therefore a coarser version of
+it, and a device reads only as much as it can draw.
 
-Blickabhängige Glanzfarben (höhere Kugelflächenfunktionen) sind in Version 1 nicht enthalten.
+View-dependent colours (higher spherical harmonics) are not included in version 1.
 
-## Aufnahme
+## Recording
 
-Ordner mit `session.json` (`version`, `title`, `kind`), `images/*.jpg`, `depth/*.bin` und
-`frames.jsonl`. Darin steht je Zeile ein Bild:
+A folder with `session.json` (`version`, `title`, `kind`), `images/*.jpg`, `depth/*.bin` and
+`frames.jsonl`, which holds one picture per line:
 
 ```json
 {"type":"image","file":"images/000001.jpg","t_ns":0,"cam":"left","w":1280,"h":1280,"fx":0,"fy":0,"cx":0,"cy":0,"pos":[0,0,0],"rot":[0,0,0,1]}
 {"type":"depth","file":"depth/000001.bin","t_ns":0,"w":320,"h":320,"tan":[-1,1,1,-1],"pos":[0,0,0],"rot":[0,0,0,1]}
 ```
 
-Tiefe ist u16 in Millimetern entlang der Blickachse, oberste Zeile zuerst, 0 heißt keine Messung.
-`tan` sind die Tangenten der Bildränder links, rechts, oben, unten. Der Boden liegt bei y = 0.
-Die Größen in den Beispielen sind frei wählbar.
+Depth is u16 in millimetres along the viewing axis, top row first, 0 means no measurement. `tan` holds
+the tangents of the left, right, top and bottom edges of the picture. The floor is at y = 0. The sizes
+in the examples can be chosen freely.
 
-## Schnittstelle des PC-Programms
+## Interface of the PC program
 
-HTTP auf Port 47110, jede Anfrage außer `/api/pair` mit `Authorization: Bearer <Schlüssel>`. Auf den UDP-Text
-`HOLOFLAT_DISCOVER` am selben Port antwortet der PC mit `{"service":"holoflat","version":1,"port":47110}`.
+HTTP on port 47110. Every request except `/api/pair` needs `Authorization: Bearer <key>`. The PC answers
+the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","version":1,"port":47110}`.
 
-| Aufruf | Zweck |
+| Request | Purpose |
 | --- | --- |
-| `POST /api/pair` | `{"code":"123456"}` gegen `{"key":"..."}` tauschen, nach 5 Fehlversuchen gilt ein neuer Code |
-| `GET /api/backends` | Backends und ob sie bereit sind |
-| `POST /api/recordings` | Aufnahme anlegen, Inhalt wie `session.json`; optional `?files=N` mit der Zahl der folgenden Dateien, damit der PC den Fortschritt zeigen kann |
-| `GET /api/recordings/{id}/files` | Namen der schon angekommenen Dateien, um eine Übertragung fortzusetzen |
-| `DELETE /api/recordings/{id}` | verworfene Aufnahme löschen |
-| `PUT /api/recordings/{id}/files/{datei}` | Datei hochladen, bei einer mit `?live=true` angelegten Aufnahme schon während des Aufnehmens; `frames.jsonl` zuletzt |
-| `POST /api/recordings/{id}/job` | berechnen: `backend`, optional `max_splats`, `steps` |
-| `GET`, `DELETE /api/recordings/{id}/job` | Stand abfragen, abbrechen |
-| `GET /api/scans` | fertige Scans |
-| `GET /api/scans/{id}` | `.holo` laden, auch in Byte-Bereichen |
+| `POST /api/pair` | Exchange `{"code":"123456"}` for `{"key":"..."}`; after 5 wrong attempts a new code applies |
+| `GET /api/backends` | Backends and whether they are ready |
+| `POST /api/recordings` | Create a recording, body as in `session.json`; optional `?files=N` with the number of files that follow, so the PC can show the progress |
+| `GET /api/recordings/{id}/files` | Names of the files that have already arrived, to continue a transfer |
+| `DELETE /api/recordings/{id}` | Delete a discarded recording |
+| `PUT /api/recordings/{id}/files/{file}` | Upload a file, already during the recording if it was created with `?live=true`; `frames.jsonl` last |
+| `POST /api/recordings/{id}/job` | Compute: `backend`, optional `max_splats`, `steps` |
+| `GET`, `DELETE /api/recordings/{id}/job` | Query the state, cancel |
+| `GET /api/scans` | Finished scans |
+| `GET /api/scans/{id}` | Load a `.holo`, also in byte ranges |

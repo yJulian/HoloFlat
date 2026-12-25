@@ -1,26 +1,27 @@
 # Backends
 
-Jede `*.toml`-Datei hier wird beim Start als Rechen-Backend geladen. HoloFlat startet das Programm,
-übergibt einen Datensatz und erwartet eine Splat-PLY. Ein Wechsel zwischen CUDA, Vulkan und ROCm
-braucht deshalb keine Änderung am PC-Programm. `preview` ist fest eingebaut und läuft auf der CPU.
+Every `*.toml` file here is loaded as a compute backend at startup. HoloFlat starts the program, hands
+it a dataset and expects a splat PLY. Switching between CUDA, Vulkan and ROCm therefore needs no change
+to the PC program. `preview` is built in and runs on the CPU.
 
 ```toml
-id = "mein-trainer"
-label = "Anzeigename"
-compute = "cuda"            # nur Anzeige: cuda, vulkan, rocm, cpu
-program = "C:/Pfad/trainer.exe"
+id = "my-trainer"
+label = "Display name"
+compute = "cuda"            # only for display: cuda, vulkan, rocm, cpu
+program = "C:/path/trainer.exe"
 args = ["{dataset}", "--out", "{out}", "--splats", "{max_splats}", "--steps", "{steps}"]
-result = "scan.ply"         # relativ zu {out}
-probe_args = ["--help"]     # muss mit Exit-Code 0 enden, wenn das Backend benutzbar ist
-env = { NAME = "Wert" }     # optional: Umgebungsvariablen für die Berechnung
-step_prefix = "Step "       # optional: Text direkt vor der Nummer des fertigen Schritts
+result = "scan.ply"         # relative to {out}
+probe_args = ["--help"]     # must end with exit code 0 if the backend is usable
+env = { NAME = "value" }    # optional: environment variables for the computation
+step_prefix = "Step "       # optional: text right before the number of the finished step
 ```
 
-`{dataset}` enthält `transforms.json` (nerfstudio), `images/` und, wenn Tiefendaten vorliegen,
-`init.ply` als Startpunktwolke. Die PLY muss im selben Koordinatensystem bleiben. Fortschritt meldet das Programm
-mit Zeilen der Form `HOLO_PROGRESS 0.42 Text`, oder HoloFlat liest ihn über `step_prefix` aus der Ausgabe.
+`{dataset}` contains `transforms.json` (nerfstudio), `images/` and, if there is depth data, `init.ply`
+as the starting point cloud. The PLY must stay in the same coordinate system. The program reports its
+progress with lines of the form `HOLO_PROGRESS 0.42 text`, or HoloFlat reads it from the output using
+`step_prefix`.
 
-`transforms_val.json` enthält eine winzige zusätzliche Ansicht, die nicht ins Training gehört. Brush
-wertet sie alle paar Schritte aus und wartet dabei auf die Grafikkarte. Ohne diese Pausen friert
-Windows während der Berechnung immer wieder für Sekunden ein. Ein neues Backend, das den Bildschirm
-einfriert, braucht etwas Vergleichbares.
+`transforms_val.json` contains a tiny extra view that is not part of the training. Brush evaluates it
+every few steps and waits for the graphics card while doing so. Without these pauses, Windows keeps
+freezing for seconds during the computation. A new backend that freezes the screen needs something
+comparable.

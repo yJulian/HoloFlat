@@ -104,7 +104,9 @@ pub fn decode(data: &[u8]) -> Result<Vec<Splat>> {
     let hi = Vec3::new(f(20), f(24), f(28));
     let (slo, shi) = (f(32), f(36));
     Ok(data[HEADER_LEN..]
-        .chunks_exact(RECORD_LEN)
+        .as_chunks::<RECORD_LEN>()
+        .0
+        .iter()
         .take(count)
         .map(|r| {
             let p = |i: usize| {

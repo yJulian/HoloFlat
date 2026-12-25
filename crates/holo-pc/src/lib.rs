@@ -14,6 +14,14 @@ use std::io::{BufReader, BufWriter};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Keeps a helper program from opening a console window of its own.
+pub(crate) fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 pub fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -63,13 +71,13 @@ pub fn import_ply(input: &Path, output: &Path, title: &str) -> Result<Manifest> 
 
 /// Command that shows a scan, or all finished ones to choose from, in the Godot viewer.
 pub fn viewer(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> Result<std::process::Command> {
-    anyhow::ensure!(viewer.join("project.godot").is_file(), "kein Viewer in {}", viewer.display());
+    anyhow::ensure!(viewer.join("project.godot").is_file(), "no viewer in {}", viewer.display());
     let scans = std::path::absolute(server::scan_folder(data))?;
     std::fs::create_dir_all(&scans)?;
     let mut cmd = std::process::Command::new(godot);
     cmd.arg("--path").arg(viewer).arg("--").arg("--scans").arg(scans);
     if let Some(f) = file {
-        anyhow::ensure!(f.is_file(), "{} gibt es nicht", f.display());
+        anyhow::ensure!(f.is_file(), "{} does not exist", f.display());
         cmd.arg(std::path::absolute(f)?);
     }
     Ok(cmd)
@@ -79,7 +87,7 @@ pub fn viewer(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> 
 pub fn view(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> Result<()> {
     let status = self::viewer(file, data, viewer, godot)?
         .status()
-        .with_context(|| format!("{} lässt sich nicht starten", godot.display()))?;
-    anyhow::ensure!(status.success(), "der Viewer wurde mit einem Fehler beendet ({status})");
+        .with_context(|| format!("cannot start {}", godot.display()))?;
+    anyhow::ensure!(status.success(), "the viewer ended with an error ({status})");
     Ok(())
 }

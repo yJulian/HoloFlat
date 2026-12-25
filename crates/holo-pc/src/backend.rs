@@ -16,13 +16,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Takes the finished share from 0 to 1 and what is being done.
+pub type Progress = Arc<dyn Fn(f32, &str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Job {
     pub recording: PathBuf,
     pub work_dir: PathBuf,
     pub max_splats: u32,
     pub steps: u32,
-    pub progress: Arc<dyn Fn(f32, &str) + Send + Sync>,
+    pub progress: Progress,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -52,7 +55,7 @@ impl Backend for Preview {
         "preview"
     }
     fn label(&self) -> &str {
-        "Schnellvorschau"
+        "Quick preview"
     }
     fn compute(&self) -> &str {
         "cpu"
@@ -87,7 +90,7 @@ fn fuse(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
 
     for (i, d) in rec.depths.iter().enumerate() {
         job.check()?;
-        (job.progress)(i as f32 / rec.depths.len() as f32, "Tiefenbilder zusammenführen");
+        (job.progress)(i as f32 / rec.depths.len() as f32, "Merging depth maps");
         let depth = rec.read_depth(d)?;
         let img = rec.nearest_image(d.t_ns);
         if photo.as_ref().is_none_or(|p| p.0 != img.file) {
@@ -247,7 +250,7 @@ impl Backend for ProcessBackend {
                 .replace("{max_splats}", &job.max_splats.to_string())
                 .replace("{steps}", &job.steps.to_string())
         });
-        (job.progress)(0.0, "Berechnung läuft");
+        (job.progress)(0.0, "Computing");
         let mut child = Command::new(&self.program)
             .args(args)
             .envs(&self.env)
@@ -273,7 +276,7 @@ impl Backend for ProcessBackend {
                         let (v, text) = rest.split_once(' ').unwrap_or((rest, ""));
                         progress(v.parse().unwrap_or(0.0), text);
                     } else if let Some(n) = prefix.as_deref().and_then(|p| step_after(&line, p)) {
-                        progress(n as f32 / steps as f32, "Berechnung läuft");
+                        progress(n as f32 / steps as f32, "Computing");
                     } else if !line.is_empty() {
                         let mut t = tail.lock().unwrap();
                         t.push(line);

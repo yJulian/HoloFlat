@@ -1,5 +1,5 @@
 //! Connection over the USB cable. The adb server forwards a port of the headset to this PC, so the
-//! headset reaches the program at 127.0.0.1. No WLAN is involved and no firewall rule is needed.
+//! headset reaches the program at 127.0.0.1. No Wi-Fi is involved and no firewall rule is needed.
 //! Requires USB debugging to be allowed in the headset.
 
 use crate::server::App;
@@ -110,8 +110,7 @@ fn start_adb() {
     for program in places {
         let mut cmd = Command::new(program);
         cmd.arg("start-server").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no console window
+        crate::hide_console(&mut cmd);
         if cmd.status().is_ok_and(|s| s.success()) {
             return;
         }

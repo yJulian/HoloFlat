@@ -69,7 +69,7 @@ fn trace(blocks: &[Block], o: Vec3, d: Vec3) -> (f32, Vec3) {
 pub fn write(dir: &Path, frames: u32) -> Result<()> {
     std::fs::create_dir_all(dir.join("images"))?;
     std::fs::create_dir_all(dir.join("depth"))?;
-    let session = Session { version: 1, title: "Demo-Zimmer".into(), kind: Kind::Room };
+    let session = Session { version: 1, title: "Demo room".into(), kind: Kind::Room };
     std::fs::write(dir.join("session.json"), serde_json::to_vec_pretty(&session)?)?;
     let mut index = std::io::BufWriter::new(std::fs::File::create(dir.join("frames.jsonl"))?);
     let blocks = furniture();

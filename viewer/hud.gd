@@ -41,13 +41,13 @@ func _init() -> void:
 	photos.add_theme_constant_override("separation", -8)
 	photos.custom_minimum_size.x = 130
 	photos.add_child(_count)
-	photos.add_child(QuestUi.label("Fotos", 24, QuestUi.MUTED))
+	photos.add_child(QuestUi.label("photos", 24, QuestUi.MUTED))
 	row.add_child(photos)
 	var words := VBoxContainer.new()
 	words.alignment = BoxContainer.ALIGNMENT_CENTER
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	words.add_child(_hint)
-	words.add_child(QuestUi.label("Y oder B beendet die Aufnahme", 22, QuestUi.MUTED))
+	words.add_child(QuestUi.label("Y or B ends the recording", 22, QuestUi.MUTED))
 	words.add_child(_pc)
 	row.add_child(words)
 
@@ -55,7 +55,7 @@ func _init() -> void:
 func show_state(photos: int, hint: String, color: Color, pc: String, pc_ok: bool) -> void:
 	_count.text = str(photos)
 	_hint.text = hint
-	_pc.text = "Übertragung: " + pc
+	_pc.text = "Transfer: " + pc
 	_pc.add_theme_color_override("font_color", QuestUi.MUTED if pc_ok else QuestUi.WARN)
 	_stripe.add_theme_stylebox_override("panel", QuestUi.box(color, 6))
 

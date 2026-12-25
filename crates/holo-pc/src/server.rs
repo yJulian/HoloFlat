@@ -24,10 +24,26 @@ use tower_http::services::ServeFile;
 pub const DEFAULT_PORT: u16 = 47110;
 const MAX_UPLOAD: usize = 32 << 20;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl JobState {
+    /// Still waiting or being computed.
+    pub fn is_open(self) -> bool {
+        matches!(self, JobState::Queued | JobState::Running)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct JobStatus {
-    /// "queued", "running", "done", "failed" or "cancelled".
-    pub state: &'static str,
+    pub state: JobState,
     pub progress: f32,
     pub message: String,
     pub backend: String,
@@ -249,9 +265,9 @@ impl App {
         let before = std::mem::replace(&mut *self.cable.lock().unwrap(), now);
         if before != now {
             self.note(match now {
-                Cable::Ready => "Brille über USB-Kabel erreichbar",
-                Cable::Refused => "Gerät am USB-Kabel, aber USB-Debugging ist dort nicht zugelassen",
-                Cable::None => "USB-Kabel getrennt",
+                Cable::Ready => "Headset reachable over the USB cable",
+                Cable::Refused => "Device on the USB cable, but USB debugging is not allowed there",
+                Cable::None => "USB cable disconnected",
             });
         }
     }
@@ -264,9 +280,9 @@ impl App {
         drop(contact);
         let ip = from.map_or(String::new(), |ip| if ip.is_loopback() { " (USB)".into() } else { format!(" ({ip})") });
         if paired && !was_paired {
-            self.note(format!("Brille verbunden{ip}"));
+            self.note(format!("Headset connected{ip}"));
         } else if !known {
-            self.note(format!("Ein Gerät sucht den PC{ip}"));
+            self.note(format!("A device is looking for the PC{ip}"));
         }
     }
 
@@ -277,7 +293,7 @@ impl App {
             .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
             .map(|s| s.title)
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "Ohne Titel".into())
+            .unwrap_or_else(|| "Untitled".into())
     }
 
     /// False if there is no such job.
@@ -286,12 +302,12 @@ impl App {
         let Some(e) = jobs.get_mut(id) else { return false };
         e.cancel.store(true, Ordering::Relaxed);
         match e.view.status.state {
-            "running" => e.view.cancelling = true,
+            JobState::Running => e.view.cancelling = true,
             // The worker skips it when its turn comes.
-            "queued" => {
-                e.view.status.state = "cancelled";
+            JobState::Queued => {
+                e.view.status.state = JobState::Cancelled;
                 e.view.ended = Some(Instant::now());
-                self.note(format!("Abgebrochen: {}", e.view.title));
+                self.note(format!("Cancelled: {}", e.view.title));
             }
             _ => {}
         }
@@ -305,14 +321,14 @@ impl App {
             self.cancel(id);
         });
         let end = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < end && self.jobs.lock().unwrap().values().any(|e| e.view.status.state == "running") {
+        while Instant::now() < end && self.jobs.lock().unwrap().values().any(|e| e.view.status.state == JobState::Running) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
     fn begin_upload(&self, id: &str, total: Option<u32>, live: bool) {
         let (title, now) = (self.title(id), Instant::now());
-        self.note(format!("Aufnahme wird empfangen: {title}"));
+        self.note(format!("Receiving recording: {title}"));
         let mut uploads = self.uploads.lock().unwrap();
         uploads.retain(|_, u| u.last.elapsed() < Duration::from_secs(600));
         let upload =
@@ -361,9 +377,9 @@ impl App {
                 return;
             }
             let Some(e) = jobs.get_mut(&q.id) else { return };
-            e.view.status.state = "running";
+            e.view.status.state = JobState::Running;
             e.view.started = Some(Instant::now());
-            self.note(format!("Berechnung gestartet: {}", e.view.title));
+            self.note(format!("Computation started: {}", e.view.title));
         }
         let (app, id) = (self.clone(), q.id.clone());
         let job = Job {
@@ -388,20 +404,20 @@ impl App {
             let s = &mut v.status;
             match result {
                 Ok(Ok(m)) => {
-                    (s.state, s.progress) = ("done", 1.0);
-                    s.message = format!("{} Splats", m.splat_count);
+                    (s.state, s.progress) = (JobState::Done, 1.0);
+                    s.message = format!("{} splats", m.splat_count);
                 }
                 _ if q.cancel.load(Ordering::Relaxed) => {
-                    (s.state, s.message) = ("cancelled", String::new());
+                    (s.state, s.message) = (JobState::Cancelled, String::new());
                 }
-                Ok(Err(e)) => (s.state, s.message) = ("failed", format!("{e:#}")),
-                Err(_) => (s.state, s.message) = ("failed", "internal error".into()),
+                Ok(Err(e)) => (s.state, s.message) = (JobState::Failed, format!("{e:#}")),
+                Err(_) => (s.state, s.message) = (JobState::Failed, "internal error".into()),
             }
             v.ended = Some(Instant::now());
             let what = match s.state {
-                "done" => "Fertig",
-                "cancelled" => "Abgebrochen",
-                _ => "Fehlgeschlagen",
+                JobState::Done => "Finished",
+                JobState::Cancelled => "Cancelled",
+                _ => "Failed",
             };
             self.note(format!("{what}: {}", v.title));
         });
@@ -450,11 +466,11 @@ async fn pair(State(app): State<Shared>, peer: Peer, Json(r): Json<PairRequest>)
         return Ok(Json(serde_json::json!({ "key": app.token })));
     }
     code.1 += 1;
-    app.note("Falscher Kopplungscode eingegeben");
+    app.note("Wrong pairing code entered");
     if code.1 >= 5 {
         *code = (new_code()?, 0);
-        println!("Zu viele falsche Versuche. Neuer Kopplungscode: {}", code.0);
-        app.note("Zu viele falsche Versuche, es gilt ein neuer Code");
+        println!("Too many wrong attempts. New pairing code: {}", code.0);
+        app.note("Too many wrong attempts, a new code applies");
     }
     Err(Fail(StatusCode::UNAUTHORIZED, "wrong pairing code".into()))
 }
@@ -547,7 +563,7 @@ async fn list_files(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> 
 /// For recordings the headset has thrown away.
 async fn drop_recording(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, Fail> {
     check_id(&id)?;
-    if app.jobs.lock().unwrap().get(&id).is_some_and(|e| matches!(e.view.status.state, "queued" | "running")) {
+    if app.jobs.lock().unwrap().get(&id).is_some_and(|e| e.view.status.state.is_open()) {
         return Err(Fail(StatusCode::CONFLICT, "this recording is being computed".into()));
     }
     let dir = app.recording(&id);
@@ -556,7 +572,7 @@ async fn drop_recording(State(app): State<Shared>, UrlPath(id): UrlPath<String>)
     }
     tokio::fs::remove_dir_all(dir).await?;
     app.uploads.lock().unwrap().remove(&id);
-    app.note("Aufnahme in der Brille verworfen");
+    app.note("Recording discarded on the headset");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -590,7 +606,7 @@ async fn start_job(
         return Err(bad("max_splats or steps out of range"));
     }
     let backend = app.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
-    let status = JobStatus { state: "queued", progress: 0.0, message: String::new(), backend: r.backend.clone() };
+    let status = JobStatus { state: JobState::Queued, progress: 0.0, message: String::new(), backend: r.backend.clone() };
     let cancel = Arc::new(AtomicBool::new(false));
     let view = JobView {
         id: id.clone(),
@@ -604,7 +620,7 @@ async fn start_job(
     };
     {
         let mut jobs = app.jobs.lock().unwrap();
-        if jobs.get(&id).is_some_and(|e| matches!(e.view.status.state, "queued" | "running")) {
+        if jobs.get(&id).is_some_and(|e| e.view.status.state.is_open()) {
             return Err(Fail(StatusCode::CONFLICT, "this recording is already being computed".into()));
         }
         jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
@@ -667,6 +683,7 @@ pub fn scans(data: &Path) -> Result<Vec<ScanInfo>> {
 async fn list_scans(State(app): State<Shared>) -> Result<impl IntoResponse, Fail> {
     Ok(Json(tokio::task::spawn_blocking(move || scans(&app.data)).await??))
 }
+
 /// Supports byte ranges, so the headset can fetch single chunks.
 async fn get_scan(State(app): State<Shared>, UrlPath(id): UrlPath<String>, req: Request) -> Result<Response, Fail> {
     check_id(&id)?;
@@ -690,7 +707,19 @@ pub fn router(app: Shared) -> Router {
         .with_state(app)
 }
 
-/// Serves until `shutdown` resolves. The caller binds the port, so it can report a busy one.
+/// Opens the port. Call this before `App::start`: a second instance must not touch the data of the
+/// running one.
+pub async fn listen(bind: IpAddr, port: u16) -> Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| match e.kind() {
+        // Windows reports a port held exclusively by another program as forbidden.
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => anyhow::anyhow!(
+            "Port {port} is already in use. HoloFlat is probably running already. Close it, then try again."
+        ),
+        _ => anyhow::anyhow!("Cannot open port {port}: {e}"),
+    })
+}
+
+/// Serves until `shutdown` resolves.
 pub async fn serve(
     app: Shared,
     listener: tokio::net::TcpListener,
@@ -700,8 +729,8 @@ pub async fn serve(
     let finder = app.clone();
     tokio::spawn(async move {
         if let Err(e) = discovery(&finder, addr).await {
-            eprintln!("Automatische Suche nicht verfügbar: {e:#}");
-            finder.note(format!("Automatische Suche nicht verfügbar: {e:#}"));
+            eprintln!("Automatic discovery is not available: {e:#}");
+            finder.note(format!("Automatic discovery is not available: {e:#}"));
         }
     });
     let service = router(app).into_make_service_with_connect_info::<SocketAddr>();

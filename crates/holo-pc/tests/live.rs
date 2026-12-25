@@ -29,7 +29,7 @@ async fn live_upload_can_be_continued_and_dropped() {
     let dir = std::env::temp_dir().join(format!("holoflat-live-{}", std::process::id()));
     let state = App::start(dir.clone(), KEY.into(), vec![Arc::new(Preview) as Arc<dyn Backend>]).unwrap();
     let app = router(state.clone());
-    let session = r#"{"version":1,"title":"Raum","kind":"room"}"#;
+    let session = r#"{"version":1,"title":"Room","kind":"room"}"#;
     let (s, made) = call(&app, "POST", "/api/recordings?live=true", session).await;
     assert_eq!(s, StatusCode::CREATED);
     let base = format!("/api/recordings/{}", made["id"].as_str().unwrap());

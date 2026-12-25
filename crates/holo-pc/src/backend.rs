@@ -222,8 +222,12 @@ impl Backend for ProcessBackend {
         rec.write_dataset(&dataset)?;
         // Measured depth is a far better start than random points, above all on bare walls.
         if !rec.depths.is_empty() {
-            let init = fuse(&rec, &Job { max_splats: job.max_splats / 2, progress: Arc::new(|_, _| {}), ..job.clone() })?;
-            ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), &init)?;
+            // Unusable depth costs quality, not the scan.
+            let quiet = Job { max_splats: job.max_splats / 2, progress: Arc::new(|_, _| {}), ..job.clone() };
+            if let Ok(init) = fuse(&rec, &quiet) {
+                ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), &init)?;
+            }
+            job.check()?;
         }
         let args = self.args.iter().map(|a| {
             a.replace("{dataset}", &dataset.to_string_lossy())

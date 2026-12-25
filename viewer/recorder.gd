@@ -26,6 +26,9 @@ var _times := PackedInt64Array()
 var _poses: Array[Transform3D] = []
 var _depth_busy := false
 var _logged := false
+var _copy: SubViewport
+
+const DEPTH_SIZE := 320
 
 
 func setup(camera: XRCamera3D) -> void:
@@ -64,6 +67,8 @@ func start() -> bool:
 	_times.clear()
 	_poses.clear()
 	_depth.start_environment_depth()
+	if _copy == null:
+		_make_copy()
 	_plugin.startCameras(ProjectSettings.globalize_path(folder + "/images"), SIZE, SIZE)
 	running = true
 	return true
@@ -95,8 +100,7 @@ func _process(delta: float) -> void:
 		_next = INTERVAL
 		_plugin.captureNext(_counter)
 		if not _depth_busy and _depth.is_environment_depth_started():
-			_depth_busy = true
-			_depth.get_environment_depth_map_async(_on_depth.bind(_counter, now))
+			_read_depth(_counter, now)
 		_counter += 1
 
 
@@ -156,13 +160,47 @@ func _write(type: String, file: String, t: int, pose: Transform3D, extra: Dictio
 	_index.store_line("%s,\"t_ns\":%d}" % [line.left(-1), t])
 
 
-func _on_depth(data: Array, number: int, t: int) -> void:
+## get_environment_depth_map_async() of the vendor plugin 5.2.1 only returns zeros on the
+## Quest 3, because it reads the 16 bit depth texture as half floats. A shader can read it.
+func _make_copy() -> void:
+	_copy = SubViewport.new()
+	_copy.size = Vector2i(DEPTH_SIZE, DEPTH_SIZE + 1)
+	_copy.disable_3d = true
+	_copy.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	var rect := ColorRect.new()
+	rect.size = _copy.size
+	rect.material = ShaderMaterial.new()
+	# Loaded late: the shader needs globals that only exist with the headset plugin.
+	rect.material.shader = load("res://depth_copy.gdshader")
+	_copy.add_child(rect)
+	add_child(_copy)
+
+
+## One eye is enough, the other sees nearly the same.
+func _read_depth(number: int, t: int) -> void:
+	_depth_busy = true
+	_copy.render_target_update_mode = SubViewport.UPDATE_ONCE
+	await RenderingServer.frame_post_draw
+	var image := _copy.get_texture().get_image()
 	_depth_busy = false
-	if data.is_empty() or _index == null or not _index.is_open():
-		return
-	# One eye is enough, the other sees nearly the same.
-	var view: Dictionary = data[0]
-	WorkerThreadPool.add_task(_convert_depth.bind(view.image, view.depth_projection_view, view.depth_inverse_projection_view, number, t))
+	if _index.is_open():
+		WorkerThreadPool.add_task(_unpack_depth.bind(image, number, t))
+
+
+func _unpack_depth(image: Image, number: int, t: int) -> void:
+	image.convert(Image.FORMAT_RG8)
+	var data := image.get_data()
+	var row := DEPTH_SIZE * DEPTH_SIZE * 2
+	var m := data.slice(row, row + 128).to_float32_array()
+	var matrix := func(o: int) -> Projection:
+		return Projection(Vector4(m[o], m[o + 1], m[o + 2], m[o + 3]), Vector4(m[o + 4], m[o + 5], m[o + 6], m[o + 7]),
+				Vector4(m[o + 8], m[o + 9], m[o + 10], m[o + 11]), Vector4(m[o + 12], m[o + 13], m[o + 14], m[o + 15]))
+	var values := PackedFloat32Array()
+	values.resize(DEPTH_SIZE * DEPTH_SIZE)
+	for i in values.size():
+		values[i] = data.decode_u16(i * 2) / 65535.0
+	var depth := Image.create_from_data(DEPTH_SIZE, DEPTH_SIZE, false, Image.FORMAT_RF, values.to_byte_array())
+	_convert_depth(depth, matrix.call(0), matrix.call(16), number, t)
 
 
 ## Turns the OpenGL depth buffer into millimetres and recovers the sensor pose from its matrix.

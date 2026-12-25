@@ -23,9 +23,14 @@ cargo run -- view demo/room.holo
 
 Im Fenster: WASD laufen, rechte Maustaste umsehen, Linksklick teleportieren.
 
-## Server
+## PC-Programm
 
-`cargo run -- serve` zeigt den Kopplungscode an und legt alles unter `data` ab. Die Verbindung
+`cargo run` oder ein Doppelklick auf `target/debug/holoflat.exe` öffnet das Fenster. Es führt den
+Server aus und zeigt IP-Adresse, Kopplungscode, Übertragung, Berechnung, Grafikkarte und fertige
+Scans. Solange die Brille den PC braucht, muss es offen bleiben. `cargo run -- serve` startet
+denselben Server ohne Fenster. Es kann immer nur einer von beiden laufen.
+
+Alles liegt unter `data`. Die Verbindung
 ist unverschlüsselt, der Server gehört deshalb nur ins eigene Heimnetz.
 
 ## Quest-App bauen

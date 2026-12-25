@@ -26,13 +26,15 @@ var pitch := 0.0
 var library: Library
 var link := PcLink.new()
 var recorder := Recorder.new()
-var menu := VrMenu.new()
+var ui: QuestUi
+var hud: Hud
 var left_hand: XRController3D
 var passthrough := false
 var _loading: Thread
 var _boundary: Object
 var _boundary_retry := 0.0
 var _scan_origin := Transform3D.IDENTITY
+var _computing := false
 
 
 func _ready() -> void:
@@ -48,16 +50,15 @@ func _ready() -> void:
 	origin.add_child(right_hand)
 	left_hand = XRController3D.new()
 	left_hand.tracker = &"left_hand"
+	left_hand.pose = &"aim"
 	origin.add_child(left_hand)
-	add_child(menu)
 	add_child(link)
 	add_child(recorder)
-	link.progress.connect(show_message)
 	recorder.setup(camera)
-	recorder.changed.connect(func(t: String) -> void: label.text = t)
 	recorder.failed.connect(notice)
 	for hand: XRController3D in [left_hand, right_hand]:
-		hand.button_pressed.connect(_on_button)
+		hand.button_pressed.connect(_on_button.bind(hand))
+		hand.button_released.connect(_on_release.bind(hand))
 	if Engine.has_singleton("HoloQuest"):
 		var quest: Object = Engine.get_singleton("HoloQuest")
 		quest.connect("file_picked", open)
@@ -79,14 +80,23 @@ func _ready() -> void:
 	add_child(arc)
 
 	var xr := XRServer.find_interface("OpenXR")
-	in_vr = xr != null and xr.is_initialized()
-	if in_vr:
+	var headset := xr != null and xr.is_initialized()
+	in_vr = headset or OS.get_cmdline_user_args().has("--headset-ui") # the latter for tests/flow.gd
+	if headset:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		get_viewport().use_xr = true
 		if Engine.has_singleton("OpenXRMetaBoundaryVisibilityExtension"):
 			_boundary = Engine.get_singleton("OpenXRMetaBoundaryVisibilityExtension")
 			_boundary.connect("openxr_meta_boundary_visibility_changed", func(on: bool) -> void:
 				print("HoloFlat boundary visible: %s" % on))
+	if in_vr:
+		ui = QuestUi.new()
+		add_child(ui)
+		ui.pc_pressed.connect(pc_page)
+		hud = Hud.new()
+		add_child(hud)
+		recorder.changed.connect(func(photos: int, hint: String, good: bool) -> void:
+			hud.show_state(photos, hint, QuestUi.GOOD if good else QuestUi.WARN))
 		set_passthrough(true)
 
 	var file := ""
@@ -101,6 +111,8 @@ func _ready() -> void:
 			"--server": server = value; i += 1
 			"--scans": scans = value; i += 1
 			"--code": code = value; i += 1
+			"--headset-ui": pass
+			"--out": i += 1
 			"--shot": shot_path = value; i += 1
 			"--look": shot_look = Vector2(value.get_slice(",", 0).to_float(), value.get_slice(",", 1).to_float()); i += 1
 			_: file = args[i]
@@ -111,7 +123,7 @@ func _ready() -> void:
 		library.setup(scans)
 		library.chosen.connect(open)
 		get_window().files_dropped.connect(func(files: PackedStringArray) -> void: open(files[0]))
-	if server != "":
+	if server != "" and not args.has("--headset-ui"):
 		open_from_server(server.trim_suffix("/"), code)
 	elif file != "":
 		open(file)
@@ -122,10 +134,16 @@ func _ready() -> void:
 			# The head pose arrives a moment after the start.
 			await get_tree().create_timer(1.0).timeout
 			main_menu()
+			look_for_pc()
 
 
 func show_message(text: String) -> void:
-	label.text = text
+	if in_vr:
+		if text != "":
+			ui.show_progress("Einen Moment", text)
+			ui.open(camera.global_transform)
+	else:
+		label.text = text
 	if text != "":
 		print(text)
 
@@ -157,7 +175,7 @@ func open(path: String) -> void:
 		# Start in front of an object instead of inside it.
 		stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
 	show_message("")
-	set_passthrough(false)
+	resume_scan()
 	print("%d von %d Splats geladen" % [file.positions.size(), file.manifest.splat_count])
 	if shot_path != "":
 		take_shot()
@@ -197,72 +215,191 @@ func open_remote(id: String, title: String) -> void:
 		open(path)
 
 
+## Leaves the window and returns to the scan that is open.
+func resume_scan() -> void:
+	if in_vr:
+		ui.close()
+		set_passthrough(false)
+
+
 func main_menu() -> void:
-	if recorder.running:
-		_finish_recording()
-		return
 	set_passthrough(true)
-	var items := [["Raum aufnehmen", start_recording], ["Scans vom PC", pc_menu],
-			["Datei öffnen (Speicher oder USB)", pick_file], ["Scans auf dieser Brille", local_menu]]
-	if cloud:
-		items.push_back(["Zurück zum Scan", set_passthrough.bind(false)])
-	menu.open("HoloFlat", items, camera.global_transform)
+	var open_recordings := recordings().filter(func(r: Dictionary) -> bool: return not r.computed).size()
+	ui.show_home({ "record": start_recording, "scans": scans_page, "recordings": recordings_page, "file": pick_file },
+			{ "scans": local_scans().size(), "recordings": open_recordings },
+			resume_scan if cloud else Callable())
+	ui.open(camera.global_transform)
 
 
-func pc_menu() -> void:
-	show_message("Suche den PC …")
-	if not await link.discover():
-		notice(link.error)
-		return
-	var scans: Variant = await link.list_scans()
-	if not scans is Array:
-		if link.error.contains("koppeln"):
-			enter_code("", pc_menu)
-		else:
-			notice(link.error)
-		return
-	show_message("")
-	var items := []
-	for s: Dictionary in scans.slice(0, 10):
-		items.push_back(["%s (%s)" % [s.title, s.generator], open_remote.bind(s.id, s.title)])
-	items.push_back(["Zurück", main_menu])
-	menu.open("Scans vom PC", items, camera.global_transform)
-
-
-## Digit by digit, because the headset keyboard would need another extension.
-func enter_code(so_far: String, then: Callable) -> void:
-	show_message("")
-	if so_far.length() == 6:
-		show_message("Kopple …")
-		if await link.pair(so_far):
-			show_message("")
-			then.call()
-		else:
-			notice("Der Kopplungscode stimmt nicht.")
-		return
-	var items := []
-	for d in 10:
-		items.push_back([str(d), enter_code.bind(so_far + str(d), then)])
-	items.push_back(["Abbrechen", main_menu])
-	menu.open("Kopplungscode vom PC: %s" % (so_far + "______").left(6), items, camera.global_transform)
-
-
-func local_menu() -> void:
-	var items := []
+func local_scans() -> Array:
+	var list := []
 	for f in DirAccess.get_files_at("user://scans"):
 		if f.get_extension() == "holo":
 			var m := Library.manifest_of("user://scans/" + f)
 			if not m.is_empty():
-				items.push_back([m.title, open.bind("user://scans/" + f)])
-	items.push_back(["Zurück", main_menu])
-	menu.open("Scans auf dieser Brille", items, camera.global_transform)
+				list.push_back({ "path": "user://scans/" + f, "title": m.title, "created": m.created_unix, "splats": m.splat_count })
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.created > b.created)
+	return list
+
+
+func _scan_info(created: float, splats: float) -> String:
+	var local: int = int(created) + int(Time.get_time_zone_from_system().bias) * 60
+	var d := Time.get_datetime_dict_from_unix_time(local)
+	return "%02d.%02d.%d, %02d:%02d Uhr, %d Tsd. Splats" % [d.day, d.month, d.year, d.hour, d.minute, int(splats / 1000.0)]
+
+
+func _scan_tabs(on_pc: bool) -> Array:
+	return [["Auf dieser Brille", not on_pc, scans_page], ["Auf dem PC", on_pc, pc_scans_page]]
+
+
+func scans_page() -> void:
+	var items := []
+	for s: Dictionary in local_scans():
+		items.push_back([s.title, _scan_info(s.created, s.splats), open.bind(s.path)])
+	ui.show_list("Scans", items, "Hier liegt noch kein Scan.\nLade einen vom PC oder nimm einen Raum auf.", main_menu, _scan_tabs(false))
+
+
+func pc_scans_page() -> void:
+	with_pc(func() -> void:
+		var page := ui.show_progress("Scans", "Die Liste wird geladen")
+		var scans: Variant = await link.list_scans()
+		if page != ui.page:
+			return
+		if not scans is Array:
+			notice(link.error)
+			return
+		var items := []
+		for s: Dictionary in scans:
+			items.push_back([s.title, _scan_info(s.created_unix, s.splat_count), open_remote.bind(s.id, s.title)])
+		ui.show_list("Scans", items, "Auf dem PC gibt es noch keinen fertigen Scan.", main_menu, _scan_tabs(true)))
+
+
+## Recordings stay on the headset, so a missing PC never costs one.
+func recordings() -> Array:
+	var list := []
+	for d in DirAccess.get_directories_at("user://recordings"):
+		var folder := "user://recordings/" + d
+		var s: Variant = JSON.parse_string(FileAccess.get_file_as_string(folder + "/session.json"))
+		var photos := DirAccess.get_files_at(folder + "/images").size()
+		if s is Dictionary and photos > 0:
+			list.push_front({ "folder": folder, "title": s.title, "photos": photos,
+					"computed": FileAccess.file_exists(folder + "/computed") })
+	return list
+
+
+func recordings_page() -> void:
+	var items := []
+	for r: Dictionary in recordings():
+		items.push_back([r.title, "%d Fotos, %s" % [r.photos, "berechnet" if r.computed else "noch nicht berechnet"],
+				recording_page.bind(r)])
+	ui.show_list("Aufnahmen", items, "Noch keine Aufnahme auf dieser Brille.", main_menu)
+
+
+func recording_page(r: Dictionary) -> void:
+	ui.show_message(r.title, "%d Fotos" % r.photos, [
+		["Auf dem PC berechnen", compute.bind(r.folder)],
+		["Löschen", func() -> void:
+			ui.show_message("Aufnahme löschen?", "%s wird endgültig von der Brille gelöscht." % r.title, [
+				["Behalten", recordings_page],
+				["Endgültig löschen", func() -> void:
+					delete_recording(r.folder)
+					recordings_page()]], recordings_page)]], recordings_page)
+
+
+func delete_recording(folder: String) -> void:
+	for sub: String in ["/images", "/depth", ""]:
+		for f in DirAccess.get_files_at(folder + sub):
+			DirAccess.remove_absolute(folder + sub + "/" + f)
+		DirAccess.remove_absolute(folder + sub)
+
+
+# --- connection to the PC
+
+
+func _show_link(connected: bool) -> void:
+	ui.set_pc("PC verbunden" if connected else "Kein PC", QuestUi.GOOD if connected else QuestUi.WARN)
+
+
+## Quietly at the start, so the first page already shows whether the PC is there.
+func look_for_pc() -> void:
+	var found := await link.find()
+	_show_link(found and link.status != 401)
+
+
+## Runs `then` once the PC is found and paired, asking the person for whatever is missing.
+func with_pc(then: Callable) -> void:
+	var page := ui.show_progress("PC verbinden", "Der PC wird gesucht")
+	var found := await link.find()
+	if page != ui.page:
+		return
+	if not found:
+		_show_link(false)
+		no_pc_page(then)
+		return
+	var ok := await link.answers()
+	if page != ui.page:
+		return
+	if ok and link.status == 401:
+		_show_link(false)
+		code_page(then)
+	elif ok:
+		_show_link(true)
+		then.call()
+	else:
+		no_pc_page(then)
+
+
+func no_pc_page(then: Callable) -> void:
+	ui.show_message("Kein PC gefunden", "Starte HoloFlat auf dem PC. Beide Geräte müssen im selben WLAN sein.\nDie IP-Adresse steht dort im Fenster.", [
+		["IP-Adresse eingeben", address_page.bind(then)], ["Nochmal suchen", with_pc.bind(then)]], main_menu)
+
+
+func address_page(then: Callable) -> void:
+	var start := link.address() if link.address() != "" else PcLink.address_start()
+	ui.show_keypad("IP-Adresse des PCs", "Sie steht auf dem PC im HoloFlat-Fenster.", start, 15, true, "Verbinden",
+			func(t: String) -> bool: return t.count(".") == 3 and t.is_valid_ip_address(),
+			func(t: String) -> void:
+				var page := ui.show_progress("PC verbinden", "Verbinde mit %s" % t)
+				var ok := await link.use_address(t)
+				if page != ui.page:
+					return
+				if ok:
+					with_pc(then)
+				else:
+					_show_link(false)
+					ui.show_message("Keine Antwort", "Unter %s antwortet HoloFlat nicht. Läuft das Programm dort?\nWenn ja, blockiert vermutlich die Windows-Firewall die Verbindung." % t, [
+						["Adresse ändern", address_page.bind(then)], ["Zum Menü", main_menu]], main_menu),
+			main_menu)
+
+
+func code_page(then: Callable) -> void:
+	ui.show_keypad("PC koppeln", "Gib den Kopplungscode ein. Er steht auf dem PC im HoloFlat-Fenster.", "", 6, false, "Koppeln",
+			func(t: String) -> bool: return t.length() == 6,
+			func(t: String) -> void:
+				var page := ui.show_progress("PC koppeln", "Kopple")
+				var ok := await link.pair(t)
+				if page != ui.page:
+					return
+				if ok:
+					_show_link(true)
+					then.call()
+				else:
+					var wrong := link.status == 401
+					ui.show_message("Koppeln fehlgeschlagen", "Der Code stimmt nicht." if wrong else link.error, [
+						["Nochmal eingeben", code_page.bind(then)], ["Zum Menü", main_menu]], main_menu),
+			main_menu)
+
+
+func pc_page() -> void:
+	with_pc(func() -> void:
+		ui.show_message("PC verbunden", "Adresse: %s" % link.address(), [
+			["Scans auf dem PC", pc_scans_page], ["Andere IP-Adresse", address_page.bind(pc_page)]], main_menu))
 
 
 func notice(text: String) -> void:
-	show_message("")
 	set_passthrough(true)
-	menu.open(text, [["Zurück", main_menu]], camera.global_transform)
-
+	ui.show_message("Hinweis", text, [["Zum Menü", main_menu]], main_menu)
+	ui.open(camera.global_transform)
 
 func pick_file() -> void:
 	if Engine.has_singleton("HoloQuest"):
@@ -279,7 +416,8 @@ func set_passthrough(on: bool) -> void:
 	if not on and _boundary:
 		_boundary.set_boundary_visible(true) # must come before the blend mode changes
 	var xr := XRServer.find_interface("OpenXR")
-	xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+	if xr and xr.is_initialized():
+		xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 	get_viewport().transparent_bg = on
 	if cloud:
 		cloud.visible = not on
@@ -305,7 +443,7 @@ func start_recording() -> void:
 	_scan_origin = origin.transform
 	origin.transform = Transform3D.IDENTITY
 	if recorder.start():
-		show_message("Langsam durch den Raum gehen.\nMenütaste oder Y beendet die Aufnahme.")
+		ui.close()
 	else:
 		origin.transform = _scan_origin
 
@@ -313,35 +451,53 @@ func start_recording() -> void:
 func _finish_recording() -> void:
 	await recorder.stop()
 	origin.transform = _scan_origin
-	show_message("")
+	hud.visible = false
+	ui.open(camera.global_transform)
 	if recorder.images < 10 or recorder.depths < 5:
-		notice("Zu wenig aufgenommen (%d Fotos, %d Tiefenbilder)." % [recorder.images, recorder.depths])
+		var text := "Zu wenig aufgenommen (%d Fotos). Geh für einen Scan 1 bis 2 Minuten durchs Zimmer." % recorder.images
+		delete_recording(recorder.folder)
+		notice(text)
 		return
-	menu.open("%d Fotos aufgenommen" % recorder.images, [
-		["Auf dem PC berechnen", compute.bind(recorder.folder)], ["Später", main_menu]], camera.global_transform)
+	ui.show_message("Aufnahme fertig", "%d Fotos aufgenommen" % recorder.images, [
+		["Auf dem PC berechnen", compute.bind(recorder.folder)], ["Später", main_menu]], main_menu)
 
 
 func compute(folder: String) -> void:
-	show_message("Suche den PC …")
-	if not await link.discover():
-		notice(link.error)
+	if _computing:
+		notice("Es läuft schon eine Übertragung oder Berechnung.")
 		return
+	with_pc(_compute_now.bind(folder))
+
+
+func _compute_now(folder: String) -> void:
+	_computing = true
+	var page := ui.show_progress("Scan berechnen", "Vorbereiten", [["Im Hintergrund weiter", main_menu]])
+	var show := func(text: String, fraction: float) -> void:
+		if page == ui.page:
+			ui.set_progress(text, fraction)
+	link.progress.connect(show)
+	var path := ""
+	var problem := ""
 	var backends: Variant = await link.call_json(HTTPClient.METHOD_GET, "/api/backends")
-	if not backends is Array:
-		if link.error.contains("koppeln"):
-			enter_code("", compute.bind(folder))
-		else:
-			notice(link.error)
-		return
-	# The preview is always there; prefer anything better that works on this PC.
-	var choice := "preview"
-	for b: Dictionary in backends:
-		if b.available and b.id != "preview":
-			choice = b.id
-			break
-	var path := await link.compute(folder, choice)
+	if backends is Array:
+		# The preview is always there; prefer anything better that works on this PC.
+		var choice := "preview"
+		for b: Dictionary in backends:
+			if b.available and b.id != "preview":
+				choice = b.id
+				break
+		path = await link.compute(folder, choice)
 	if path == "":
-		notice(link.error)
+		problem = link.error
+	else:
+		FileAccess.open(folder + "/computed", FileAccess.WRITE).close()
+	link.progress.disconnect(show)
+	_computing = false
+	# Someone who went on to do something else finds the scan in the list instead.
+	if page != ui.page:
+		return
+	if path == "":
+		notice(problem)
 	else:
 		open(path)
 
@@ -363,6 +519,8 @@ func _process(delta: float) -> void:
 	if in_vr:
 		_hide_boundary(delta)
 		_vr_controls()
+		if recorder.running:
+			hud.follow(camera.global_transform, delta)
 	elif shot_path == "":
 		var move := Vector3(
 				int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)), 0,
@@ -370,20 +528,39 @@ func _process(delta: float) -> void:
 		origin.position += (origin.basis * move).normalized() * delta * 1.5
 
 
-func _on_button(button: String) -> void:
+func _on_button(button: String, hand: XRController3D) -> void:
+	if not in_vr:
+		return
 	match button:
 		"menu_button", "by_button":
-			main_menu()
+			if recorder.running:
+				_finish_recording()
+			elif not ui.is_open():
+				main_menu()
+			elif cloud:
+				resume_scan()
+			else:
+				ui.place(camera.global_transform)
 		"trigger_click", "ax_button":
-			menu.confirm()
+			if ui.is_open():
+				ui.press(hand, true)
+		"grip_click":
+			ui.grab(hand, true)
+
+
+func _on_release(button: String, hand: XRController3D) -> void:
+	if in_vr and ui.is_open():
+		match button:
+			"trigger_click", "ax_button": ui.press(hand, false)
+			"grip_click": ui.grab(hand, false)
 
 
 ## Stick forward aims, letting go jumps. Stick sideways turns in steps.
 func _vr_controls() -> void:
-	var stick := right_hand.get_vector2("primary")
-	if menu.visible:
-		menu.steer(stick)
+	if ui.is_open():
+		ui.update([left_hand, right_hand], camera.global_transform)
 		return
+	var stick := right_hand.get_vector2("primary")
 	if passthrough:
 		return
 	if stick.y > 0.7:

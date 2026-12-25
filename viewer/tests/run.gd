@@ -15,6 +15,7 @@ func check(ok: bool, what: String) -> void:
 
 func _run() -> void:
 	depth_conversion()
+	photo_choice()
 	var args := OS.get_cmdline_user_args()
 	if args.size() == 3:
 		var link := PcLink.new()
@@ -61,3 +62,21 @@ func depth_conversion() -> void:
 	var q := Quaternion(m.rot[0], m.rot[1], m.rot[2], m.rot[3])
 	check(q.angle_to(pose.basis.get_rotation_quaternion()) < 0.01, "Drehung")
 	r.free()
+
+
+## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.
+func photo_choice() -> void:
+	var taken: Array[Transform3D] = []
+	var shoot := func(t: Transform3D) -> void:
+		if Recorder.is_new(t, taken):
+			taken.push_back(t)
+	for i in 200:
+		shoot.call(Transform3D(Basis.IDENTITY.rotated(Vector3.UP, 0.02 * sin(i)), Vector3(0.01 * cos(i), 1.6, 0)))
+	check(taken.size() == 1, "Stillstehen: %d Foto" % taken.size())
+	for i in 1440:
+		shoot.call(Transform3D(Basis(Vector3.UP, deg_to_rad(i * 0.5)), Vector3(0, 1.6, 0)))
+	check(taken.size() >= 22 and taken.size() <= 25, "Zweimal im Kreis drehen: %d Fotos" % taken.size())
+	taken.clear()
+	for i in 400:
+		shoot.call(Transform3D(Basis.IDENTITY, Vector3(i * 0.01, 1.6, 0)))
+	check(taken.size() >= 14 and taken.size() <= 17, "4 m gehen: %d Fotos" % taken.size())

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use holo_pc::backend::{load_all, Job};
-use holo_pc::server;
+use holo_pc::{server, ui};
 use std::fs::File;
 use std::io::BufReader;
 use std::net::IpAddr;
@@ -15,13 +15,36 @@ struct Cli {
     /// Ordner mit den Backend-Beschreibungen
     #[arg(long, global = true, default_value = "backends")]
     backends: PathBuf,
+    /// Ohne Befehl öffnet sich das Fenster
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Server für die Quest starten
+    /// Fenster öffnen, das den Server ausführt und zeigt, was gerade passiert
+    Ui {
+        #[arg(long, default_value = "data")]
+        data: PathBuf,
+        #[arg(long, default_value = "0.0.0.0")]
+        bind: IpAddr,
+        #[arg(long, default_value_t = server::DEFAULT_PORT)]
+        port: u16,
+        /// Ordner des Viewers
+        #[arg(long, default_value = "viewer")]
+        viewer: PathBuf,
+        /// Godot-Programm, das den Viewer ausführt
+        #[arg(long, env = "HOLOFLAT_GODOT", default_value = "godot")]
+        godot: PathBuf,
+        #[arg(long, hide = true, value_delimiter = 'x', default_value = "980x680")]
+        size: Vec<f32>,
+        #[arg(long, hide = true)]
+        shot: Option<PathBuf>,
+        /// Set by `leave_console` for the copy it starts
+        #[arg(long, hide = true)]
+        detached: bool,
+    },
+    /// Server für die Quest ohne Fenster starten
     Serve {
         #[arg(long, default_value = "data")]
         data: PathBuf,
@@ -74,10 +97,21 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    match cli.cmd {
+    let mut cli = Cli::parse();
+    if cli.cmd.is_none() {
+        enter_project()?;
+        cli.cmd = Cli::parse_from(["holoflat", "ui"]).cmd;
+    }
+    match cli.cmd.context("kein Befehl")? {
+        Cmd::Ui { data, bind, port, viewer, godot, size, shot, detached } => {
+            if !detached && ui::leave_console()? {
+                return Ok(());
+            }
+            let &[w, h] = size.as_slice() else { anyhow::bail!("--size braucht Breite x Höhe") };
+            ui::run(ui::Options { backends: cli.backends, data, bind, port, viewer, godot, size: [w, h], shot })
+        }
         Cmd::Serve { data, bind, port } => serve(load_all(&cli.backends)?, data, bind, port),
-        Cmd::View { file, data, viewer, godot } => view(file, data, viewer, godot),
+        Cmd::View { file, data, viewer, godot } => holo_pc::view(file.as_deref(), &data, &viewer, &godot),
         Cmd::Process { recording, output, backend, max_splats, steps } => {
             let list = load_all(&cli.backends)?;
             let b = list.iter().find(|b| b.id() == backend).with_context(|| format!("Backend '{backend}' gibt es nicht"))?;
@@ -116,36 +150,25 @@ fn main() -> Result<()> {
     }
 }
 
-fn view(file: Option<PathBuf>, data: PathBuf, viewer: PathBuf, godot: PathBuf) -> Result<()> {
-    anyhow::ensure!(viewer.join("project.godot").is_file(), "kein Viewer in {}", viewer.display());
-    let scans = std::path::absolute(data.join("scans"))?;
-    std::fs::create_dir_all(&scans)?;
-    let mut cmd = std::process::Command::new(&godot);
-    cmd.arg("--path").arg(&viewer).arg("--").arg("--scans").arg(scans);
-    if let Some(f) = file {
-        anyhow::ensure!(f.is_file(), "{} gibt es nicht", f.display());
-        cmd.arg(std::path::absolute(f)?);
+/// A double click starts in the folder of the program, but the data lies in that of the project.
+fn enter_project() -> Result<()> {
+    let is_project = |d: &std::path::Path| d.join("backends").is_dir() && d.join("viewer").is_dir();
+    let exe = std::env::current_exe()?;
+    if !is_project(&std::env::current_dir()?) {
+        if let Some(dir) = exe.ancestors().find(|d| is_project(d)) {
+            std::env::set_current_dir(dir)?;
+        }
     }
-    let status = cmd.status().with_context(|| format!("{} lässt sich nicht starten", godot.display()))?;
-    anyhow::ensure!(status.success(), "der Viewer wurde mit einem Fehler beendet ({status})");
     Ok(())
 }
-
 #[tokio::main]
 async fn serve(backends: Vec<Arc<dyn holo_pc::backend::Backend>>, data: PathBuf, bind: IpAddr, port: u16) -> Result<()> {
     let token = server::load_token(&data)?;
     let app = server::App::start(data, token, backends)?;
     let listener = tokio::net::TcpListener::bind((bind, port)).await.context("Port ist belegt")?;
     println!("HoloFlat läuft auf {}\nKopplungscode: {}", listener.local_addr()?, app.pairing_code());
-    tokio::spawn(async move {
-        if let Err(e) = server::discovery(bind, port).await {
-            eprintln!("Automatische Suche nicht verfügbar: {e:#}");
-        }
-    });
-    axum::serve(listener, server::router(app))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+    server::serve(app, listener, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
 }

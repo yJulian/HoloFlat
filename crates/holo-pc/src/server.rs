@@ -4,17 +4,19 @@ use crate::backend::{Backend, Job};
 use crate::recording::{allowed_file, Session};
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{body::Bytes, Json, Router};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -30,8 +32,86 @@ pub struct JobStatus {
     pub backend: String,
 }
 
+/// Measured speed of something that runs from 0 to 1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pace {
+    first: Option<(Instant, f32)>,
+    last: Option<(Instant, f32)>,
+}
+
+impl Pace {
+    fn update(&mut self, p: f32) {
+        let now = Instant::now();
+        // A backend may start over for a second phase, which has a speed of its own.
+        if self.last.is_some_and(|l| p < l.1) {
+            self.first = None;
+        }
+        if p > 0.0 && self.first.is_none() {
+            self.first = Some((now, p));
+        }
+        if self.last.is_none_or(|l| p != l.1) {
+            self.last = Some((now, p));
+        }
+    }
+
+    /// Remaining time, only once there is enough movement to measure.
+    pub fn rest(&self) -> Option<Duration> {
+        let ((t0, p0), (t1, p1)) = (self.first?, self.last?);
+        let spent = (t1 - t0).as_secs_f32();
+        if p1 - p0 < 0.02 || spent < 2.0 {
+            return None;
+        }
+        let rest = spent * (1.0 - p1) / (p1 - p0) - t1.elapsed().as_secs_f32();
+        Duration::try_from_secs_f32(rest).ok()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Upload {
+    pub title: String,
+    pub received: u32,
+    /// Only known if the headset announced it.
+    pub total: Option<u32>,
+    pub bytes: u64,
+    pub started: Instant,
+    pub last: Instant,
+    pub pace: Pace,
+}
+
+/// A job as the window shows it.
+#[derive(Clone, Debug)]
+pub struct JobView {
+    pub id: String,
+    pub title: String,
+    pub status: JobStatus,
+    pub queued: Instant,
+    pub started: Option<Instant>,
+    pub ended: Option<Instant>,
+    pub pace: Pace,
+    pub cancelling: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    pub at: Instant,
+    pub from: Option<IpAddr>,
+    /// Has shown the access key at least once since the start.
+    pub paired: bool,
+}
+
+/// Everything the window shows, copied in one go.
+pub struct Snapshot {
+    pub code: String,
+    pub contact: Option<Contact>,
+    /// The upload that received data last.
+    pub upload: Option<Upload>,
+    /// In the order they were queued.
+    pub jobs: Vec<JobView>,
+    pub log: Vec<(SystemTime, String)>,
+}
+
 struct Entry {
-    status: JobStatus,
+    view: JobView,
     cancel: Arc<AtomicBool>,
 }
 
@@ -51,6 +131,9 @@ pub struct App {
     backends: Vec<Arc<dyn Backend>>,
     jobs: Mutex<HashMap<String, Entry>>,
     queue: mpsc::Sender<Queued>,
+    uploads: Mutex<HashMap<String, Upload>>,
+    contact: Mutex<Option<Contact>>,
+    log: Mutex<VecDeque<(SystemTime, String)>>,
 }
 
 type Shared = Arc<App>;
@@ -107,9 +190,19 @@ impl App {
     /// Creates the folders and starts the worker. One job at a time, since each fills the GPU.
     pub fn start(data: PathBuf, token: String, backends: Vec<Arc<dyn Backend>>) -> Result<Shared> {
         std::fs::create_dir_all(data.join("recordings"))?;
-        std::fs::create_dir_all(data.join("scans"))?;
+        std::fs::create_dir_all(scan_folder(&data))?;
         let (queue, rx) = mpsc::channel::<Queued>();
-        let app = Arc::new(App { data, token, code: Mutex::new((new_code()?, 0)), backends, jobs: Mutex::default(), queue });
+        let app = Arc::new(App {
+            data,
+            token,
+            code: Mutex::new((new_code()?, 0)),
+            backends,
+            jobs: Mutex::default(),
+            queue,
+            uploads: Mutex::default(),
+            contact: Mutex::default(),
+            log: Mutex::default(),
+        });
         let weak = Arc::downgrade(&app);
         std::thread::spawn(move || {
             while let Ok(q) = rx.recv() {
@@ -124,22 +217,132 @@ impl App {
         self.code.lock().unwrap().0.clone()
     }
 
+    pub fn snapshot(&self) -> Snapshot {
+        let mut jobs: Vec<JobView> = self.jobs.lock().unwrap().values().map(|e| e.view.clone()).collect();
+        jobs.sort_by_key(|j| j.queued);
+        Snapshot {
+            code: self.pairing_code(),
+            contact: *self.contact.lock().unwrap(),
+            upload: self.uploads.lock().unwrap().values().max_by_key(|u| u.last).cloned(),
+            jobs,
+            log: self.log.lock().unwrap().iter().cloned().collect(),
+        }
+    }
+
+    /// Adds a line to the activity log of the window.
+    pub fn note(&self, text: impl Into<String>) {
+        let mut log = self.log.lock().unwrap();
+        log.push_back((SystemTime::now(), text.into()));
+        if log.len() > 100 {
+            log.pop_front();
+        }
+    }
+
+    fn seen(&self, from: Option<IpAddr>, paired: bool) {
+        let mut contact = self.contact.lock().unwrap();
+        let known = contact.is_some_and(|c| c.from == from);
+        let was_paired = known && contact.is_some_and(|c| c.paired);
+        *contact = Some(Contact { at: Instant::now(), from, paired: paired || was_paired });
+        drop(contact);
+        let ip = from.map_or(String::new(), |ip| format!(" ({ip})"));
+        if paired && !was_paired {
+            self.note(format!("Brille verbunden{ip}"));
+        } else if !known {
+            self.note(format!("Ein Gerät sucht den PC{ip}"));
+        }
+    }
+
+    /// Title from the recording itself, so it is known even after a restart.
+    fn title(&self, id: &str) -> String {
+        std::fs::read(self.recording(id).join("session.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
+            .map(|s| s.title)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Ohne Titel".into())
+    }
+
+    /// False if there is no such job.
+    pub fn cancel(&self, id: &str) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(e) = jobs.get_mut(id) else { return false };
+        e.cancel.store(true, Ordering::Relaxed);
+        match e.view.status.state {
+            "running" => e.view.cancelling = true,
+            // The worker skips it when its turn comes.
+            "queued" => {
+                e.view.status.state = "cancelled";
+                e.view.ended = Some(Instant::now());
+                self.note(format!("Abgebrochen: {}", e.view.title));
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Cancels everything and waits briefly, so no compute process outlives the program.
+    pub fn stop(&self) {
+        let ids: Vec<String> = self.jobs.lock().unwrap().keys().cloned().collect();
+        ids.iter().for_each(|id| {
+            self.cancel(id);
+        });
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end && self.jobs.lock().unwrap().values().any(|e| e.view.status.state == "running") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn begin_upload(&self, id: &str, total: Option<u32>) {
+        let (title, now) = (self.title(id), Instant::now());
+        self.note(format!("Aufnahme wird empfangen: {title}"));
+        let mut uploads = self.uploads.lock().unwrap();
+        uploads.retain(|_, u| u.last.elapsed() < Duration::from_secs(600));
+        let upload = Upload { title, received: 0, total, bytes: 0, started: now, last: now, pace: Pace::default() };
+        uploads.insert(id.into(), upload);
+    }
+
+    fn count_upload(&self, id: &str, bytes: u64, again: bool) {
+        if !self.uploads.lock().unwrap().contains_key(id) {
+            self.begin_upload(id, None); // the program was restarted in between
+        }
+        if let Some(u) = self.uploads.lock().unwrap().get_mut(id) {
+            u.received += !again as u32;
+            u.bytes += bytes;
+            u.last = Instant::now();
+            // More files than announced: the total is worthless.
+            u.total = u.total.filter(|t| u.received <= *t);
+            if let Some(t) = u.total {
+                u.pace.update(u.received as f32 / t as f32);
+            }
+        }
+    }
+
     fn recording(&self, id: &str) -> PathBuf {
         self.data.join("recordings").join(id)
     }
 
     fn scan(&self, id: &str) -> PathBuf {
-        self.data.join("scans").join(format!("{id}.holo"))
+        scan_folder(&self.data).join(format!("{id}.holo"))
     }
 
-    fn set(&self, id: &str, f: impl FnOnce(&mut JobStatus)) {
+    fn set(&self, id: &str, f: impl FnOnce(&mut JobView)) {
         if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
-            f(&mut e.status);
+            f(&mut e.view);
         }
     }
 
     fn work(self: &Arc<Self>, q: Queued) {
-        self.set(&q.id, |s| s.state = "running");
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            // Checked under the lock: a cancelled entry may already belong to a newer request.
+            if q.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(e) = jobs.get_mut(&q.id) else { return };
+            e.view.status.state = "running";
+            e.view.started = Some(Instant::now());
+            self.note(format!("Berechnung gestartet: {}", e.view.title));
+        }
         let (app, id) = (self.clone(), q.id.clone());
         let job = Job {
             recording: self.recording(&q.id),
@@ -147,9 +350,10 @@ impl App {
             max_splats: q.max_splats,
             steps: q.steps,
             progress: Arc::new(move |p, text| {
-                app.set(&id, |s| {
-                    s.progress = p.clamp(0.0, 1.0);
-                    s.message = text.into();
+                app.set(&id, |v| {
+                    v.status.progress = p.clamp(0.0, 1.0);
+                    v.status.message = text.into();
+                    v.pace.update(v.status.progress);
                 })
             }),
             cancel: q.cancel.clone(),
@@ -158,16 +362,26 @@ impl App {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::process(q.backend.as_ref(), &job, &self.scan(&q.id))
         }));
-        self.set(&q.id, |s| match result {
-            Ok(Ok(m)) => {
-                (s.state, s.progress) = ("done", 1.0);
-                s.message = format!("{} Splats", m.splat_count);
+        self.set(&q.id, |v| {
+            let s = &mut v.status;
+            match result {
+                Ok(Ok(m)) => {
+                    (s.state, s.progress) = ("done", 1.0);
+                    s.message = format!("{} Splats", m.splat_count);
+                }
+                _ if q.cancel.load(Ordering::Relaxed) => {
+                    (s.state, s.message) = ("cancelled", String::new());
+                }
+                Ok(Err(e)) => (s.state, s.message) = ("failed", format!("{e:#}")),
+                Err(_) => (s.state, s.message) = ("failed", "internal error".into()),
             }
-            _ if q.cancel.load(Ordering::Relaxed) => {
-                (s.state, s.message) = ("cancelled", String::new());
-            }
-            Ok(Err(e)) => (s.state, s.message) = ("failed", format!("{e:#}")),
-            Err(_) => (s.state, s.message) = ("failed", "internal error".into()),
+            v.ended = Some(Instant::now());
+            let what = match s.state {
+                "done" => "Fertig",
+                "cancelled" => "Abgebrochen",
+                _ => "Fehlgeschlagen",
+            };
+            self.note(format!("{what}: {}", v.title));
         });
     }
 }
@@ -177,7 +391,13 @@ fn check_id(id: &str) -> Result<(), Fail> {
     ok.then_some(()).ok_or_else(|| missing("unknown id"))
 }
 
-async fn auth(State(app): State<Shared>, req: Request, next: Next) -> Response {
+type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+fn ip(peer: &Peer) -> Option<IpAddr> {
+    peer.as_ref().map(|p| p.0 .0.ip())
+}
+
+async fn auth(State(app): State<Shared>, peer: Peer, req: Request, next: Next) -> Response {
     let given = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -186,6 +406,7 @@ async fn auth(State(app): State<Shared>, req: Request, next: Next) -> Response {
         .unwrap_or("");
     let same = given.len() == app.token.len()
         && given.bytes().zip(app.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
+    app.seen(ip(&peer), same);
     if same {
         next.run(req).await
     } else {
@@ -199,16 +420,19 @@ struct PairRequest {
 }
 
 /// Hands out the access key. A handful of wrong guesses invalidates the code.
-async fn pair(State(app): State<Shared>, Json(r): Json<PairRequest>) -> Result<impl IntoResponse, Fail> {
+async fn pair(State(app): State<Shared>, peer: Peer, Json(r): Json<PairRequest>) -> Result<impl IntoResponse, Fail> {
     let mut code = app.code.lock().unwrap();
+    app.seen(ip(&peer), r.code == code.0);
     if r.code == code.0 {
         code.1 = 0;
         return Ok(Json(serde_json::json!({ "key": app.token })));
     }
     code.1 += 1;
+    app.note("Falscher Kopplungscode eingegeben");
     if code.1 >= 5 {
         *code = (new_code()?, 0);
         println!("Zu viele falsche Versuche. Neuer Kopplungscode: {}", code.0);
+        app.note("Zu viele falsche Versuche, es gilt ein neuer Code");
     }
     Err(Fail(StatusCode::UNAUTHORIZED, "wrong pairing code".into()))
 }
@@ -230,7 +454,17 @@ async fn list_backends(State(app): State<Shared>) -> Result<impl IntoResponse, F
     Ok(Json(list))
 }
 
-async fn create(State(app): State<Shared>, Json(s): Json<Session>) -> Result<impl IntoResponse, Fail> {
+#[derive(Deserialize)]
+struct CreateQuery {
+    /// Number of files that will follow, only for display.
+    files: Option<u32>,
+}
+
+async fn create(
+    State(app): State<Shared>,
+    Query(q): Query<CreateQuery>,
+    Json(s): Json<Session>,
+) -> Result<impl IntoResponse, Fail> {
     if s.version != 1 || s.title.chars().count() > 200 {
         return Err(bad("unsupported session"));
     }
@@ -239,6 +473,7 @@ async fn create(State(app): State<Shared>, Json(s): Json<Session>) -> Result<imp
     tokio::fs::create_dir_all(dir.join("images")).await?;
     tokio::fs::create_dir_all(dir.join("depth")).await?;
     tokio::fs::write(dir.join("session.json"), serde_json::to_vec_pretty(&s)?).await?;
+    app.begin_upload(&id, q.files.filter(|n| *n > 0));
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
 }
 
@@ -258,7 +493,9 @@ async fn upload(
     // Write next to the target first, so an aborted upload never leaves half a file.
     let tmp = dir.join(format!("upload-{}.part", random_hex(8)?));
     tokio::fs::write(&tmp, &body).await?;
+    let again = dir.join(&file).exists();
     tokio::fs::rename(&tmp, dir.join(&file)).await?;
+    app.count_upload(&id, body.len() as u64, again);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -296,53 +533,81 @@ async fn start_job(
     let status =
         JobStatus { state: "queued", progress: 0.0, message: String::new(), backend: r.backend.clone() };
     let cancel = Arc::new(AtomicBool::new(false));
+    let view = JobView {
+        id: id.clone(),
+        title: app.title(&id),
+        status: status.clone(),
+        queued: Instant::now(),
+        started: None,
+        ended: None,
+        pace: Pace::default(),
+        cancelling: false,
+    };
     {
         let mut jobs = app.jobs.lock().unwrap();
-        if jobs.get(&id).is_some_and(|e| matches!(e.status.state, "queued" | "running")) {
+        if jobs.get(&id).is_some_and(|e| matches!(e.view.status.state, "queued" | "running")) {
             return Err(Fail(StatusCode::CONFLICT, "this recording is already being computed".into()));
         }
-        jobs.insert(id.clone(), Entry { status: status.clone(), cancel: cancel.clone() });
+        jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
     }
+    app.uploads.lock().unwrap().remove(&id);
     app.queue.send(Queued { id, backend, max_splats: r.max_splats, steps: r.steps, cancel })?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
 async fn job_status(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<Json<JobStatus>, Fail> {
-    app.jobs.lock().unwrap().get(&id).map(|e| Json(e.status.clone())).ok_or_else(|| missing("no job"))
+    app.jobs.lock().unwrap().get(&id).map(|e| Json(e.view.status.clone())).ok_or_else(|| missing("no job"))
 }
 
 async fn cancel_job(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, Fail> {
-    let jobs = app.jobs.lock().unwrap();
-    jobs.get(&id).ok_or_else(|| missing("no job"))?.cancel.store(true, Ordering::Relaxed);
-    Ok(StatusCode::ACCEPTED)
+    app.cancel(&id).then_some(StatusCode::ACCEPTED).ok_or_else(|| missing("no job"))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ScanInfo {
+    pub id: String,
+    pub title: String,
+    pub kind: holo_format::Kind,
+    pub created_unix: u64,
+    pub splat_count: u64,
+    pub generator: String,
+    pub bytes: u64,
+}
+
+pub fn scan_folder(data: &Path) -> PathBuf {
+    data.join("scans")
+}
+
+/// Finished scans, newest first.
+pub fn scans(data: &Path) -> Result<Vec<ScanInfo>> {
+    let mut list = Vec::new();
+    for e in std::fs::read_dir(scan_folder(data))? {
+        let path = e?.path();
+        let id = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        if path.extension().is_none_or(|x| x != "holo") || check_id(&id).is_err() {
+            continue;
+        }
+        // One damaged file must not hide the others.
+        let Ok(m) = holo_format::read_manifest(std::io::BufReader::new(std::fs::File::open(&path)?)) else {
+            continue;
+        };
+        list.push(ScanInfo {
+            id,
+            title: m.title,
+            kind: m.kind,
+            created_unix: m.created_unix,
+            splat_count: m.splat_count,
+            generator: m.generator,
+            bytes: std::fs::metadata(&path)?.len(),
+        });
+    }
+    list.sort_by_key(|s| std::cmp::Reverse(s.created_unix));
+    Ok(list)
 }
 
 async fn list_scans(State(app): State<Shared>) -> Result<impl IntoResponse, Fail> {
-    let list = tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>> {
-        let mut list = Vec::new();
-        for e in std::fs::read_dir(app.data.join("scans"))? {
-            let path = e?.path();
-            let id = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            if path.extension().is_none_or(|x| x != "holo") || check_id(&id).is_err() {
-                continue;
-            }
-            // One damaged file must not hide the others.
-            let Ok(m) = holo_format::read_manifest(std::io::BufReader::new(std::fs::File::open(&path)?)) else {
-                continue;
-            };
-            list.push(serde_json::json!({
-                "id": id, "title": m.title, "kind": m.kind, "created_unix": m.created_unix,
-                "splat_count": m.splat_count, "generator": m.generator,
-                "bytes": std::fs::metadata(&path)?.len(),
-            }));
-        }
-        list.sort_by_key(|v| std::cmp::Reverse(v["created_unix"].as_u64()));
-        Ok(list)
-    })
-    .await??;
-    Ok(Json(list))
+    Ok(Json(tokio::task::spawn_blocking(move || scans(&app.data)).await??))
 }
-
 /// Supports byte ranges, so the headset can fetch single chunks.
 async fn get_scan(
     State(app): State<Shared>,
@@ -368,15 +633,36 @@ pub fn router(app: Shared) -> Router {
         .with_state(app)
 }
 
+/// Serves until `shutdown` resolves. The caller binds the port, so it can report a busy one.
+pub async fn serve(
+    app: Shared,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let addr = listener.local_addr()?;
+    let finder = app.clone();
+    tokio::spawn(async move {
+        if let Err(e) = discovery(&finder, addr).await {
+            eprintln!("Automatische Suche nicht verfügbar: {e:#}");
+            finder.note(format!("Automatische Suche nicht verfügbar: {e:#}"));
+        }
+    });
+    let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).with_graceful_shutdown(shutdown).await?;
+    Ok(())
+}
+
 /// Answers the headset's search broadcast, so nobody has to type an IP address.
-pub async fn discovery(bind: std::net::IpAddr, port: u16) -> Result<()> {
-    let socket = tokio::net::UdpSocket::bind((bind, port)).await?;
-    let reply = serde_json::to_vec(&serde_json::json!({ "service": "holoflat", "version": 1, "port": port }))?;
+async fn discovery(app: &App, addr: SocketAddr) -> Result<()> {
+    let socket = tokio::net::UdpSocket::bind(addr).await?;
+    let reply =
+        serde_json::to_vec(&serde_json::json!({ "service": "holoflat", "version": 1, "port": addr.port() }))?;
     let mut buf = [0u8; 64];
     loop {
         // Windows reports unreachable earlier recipients as receive errors; keep listening.
         if let Ok((n, from)) = socket.recv_from(&mut buf).await {
             if &buf[..n] == b"HOLOFLAT_DISCOVER" {
+                app.seen(Some(from.ip()), false);
                 let _ = socket.send_to(&reply, from).await;
             }
         }

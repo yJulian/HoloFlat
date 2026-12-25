@@ -3,11 +3,17 @@ extends Node
 ## Records photos, depth and head motion into the layout of docs/FORMAT.md.
 ## Poses are relative to the XR origin, so nothing may move the origin meanwhile.
 
-signal changed(text: String)
+signal changed(photos: int, hint: String, good: bool)
 signal failed(text: String)
 
-const INTERVAL := 0.4
-const MAX_TURN := deg_to_rad(45.0) # per second; faster photos are blurred
+const INTERVAL := 0.4 # shortest time between two photos
+const MAX_TURN := deg_to_rad(35.0) # per second; faster photos are blurred
+const MAX_SPEED := 0.6 # metres per second
+# A photo is worth taking once it differs this much from every earlier one. The camera sees
+# about 73 degrees, so neighbouring photos still share most of the picture, as training needs.
+const NEW_ANGLE := deg_to_rad(15.0)
+const NEW_DISTANCE := 0.25
+const IDLE_HINT := 2.5 # seconds without a useful view before saying so
 const SIZE := 1280
 const FREE_BYTES := 1 << 30
 
@@ -27,6 +33,9 @@ var _poses: Array[Transform3D] = []
 var _depth_busy := false
 var _logged := false
 var _copy: SubViewport
+var _taken: Array[Transform3D] = [] # head poses of the photos so far
+var _idle := 0.0
+var _fast := 0.0
 
 const DEPTH_SIZE := 320
 
@@ -66,6 +75,9 @@ func start() -> bool:
 	_next = 1.0 # exposure needs a moment to settle
 	_times.clear()
 	_poses.clear()
+	_taken.clear()
+	_idle = 0.0
+	_fast = 0.0
 	_depth.start_environment_depth()
 	if _copy == null:
 		_make_copy()
@@ -96,7 +108,17 @@ func _process(delta: float) -> void:
 			_times.remove_at(0)
 			_poses.remove_at(0)
 	_next -= delta
-	if _next <= 0.0 and _turn_rate() < MAX_TURN:
+	var fresh := is_new(_camera.transform, _taken)
+	var steady := _is_steady()
+	_idle = 0.0 if fresh else _idle + delta
+	_fast = _fast + delta if fresh and not steady else 0.0
+	if _fast > 1.0:
+		changed.emit(images, "Etwas langsamer, sonst werden die Fotos unscharf", false)
+	elif _idle > IDLE_HINT:
+		changed.emit(images, "Von hier ist alles aufgenommen. Geh weiter oder dreh dich.", false)
+	else:
+		changed.emit(images, "Langsam weitergehen und umschauen", true)
+	if _next <= 0.0 and fresh and steady:
 		_next = INTERVAL
 		_plugin.captureNext(_counter)
 		if not _depth_busy and _depth.is_environment_depth_started():
@@ -104,12 +126,24 @@ func _process(delta: float) -> void:
 		_counter += 1
 
 
-func _turn_rate() -> float:
+func _is_steady() -> bool:
 	var n := _times.size()
 	if n < 6:
-		return INF
-	var angle := _poses[n - 6].basis.get_rotation_quaternion().angle_to(_poses[n - 1].basis.get_rotation_quaternion())
-	return angle / maxf(1e-3, (_times[n - 1] - _times[n - 6]) / 1e9)
+		return false
+	var a := _poses[n - 6]
+	var b := _poses[n - 1]
+	var seconds := maxf(1e-3, (_times[n - 1] - _times[n - 6]) / 1e9)
+	return (a.basis.get_rotation_quaternion().angle_to(b.basis.get_rotation_quaternion()) < MAX_TURN * seconds
+			and a.origin.distance_to(b.origin) < MAX_SPEED * seconds)
+
+
+## Turning and walking add up, so a bit of both counts as well. Rolling the head shows
+## nothing new, so only the viewing direction matters.
+static func is_new(view: Transform3D, taken: Array[Transform3D]) -> bool:
+	for t in taken:
+		if view.basis.z.angle_to(t.basis.z) / NEW_ANGLE + view.origin.distance_to(t.origin) / NEW_DISTANCE < 1.0:
+			return false
+	return true
 
 
 ## Head pose at a past moment, or null if it is not covered by the history.
@@ -143,9 +177,9 @@ func _on_image(text: String) -> void:
 			Basis(Quaternion(r[0], r[1], r[2], r[3]).normalized().inverse()) * Basis(Vector3.RIGHT, PI),
 			Vector3(p[0], p[1], p[2]))
 	images += 1
+	_taken.push_back(head)
 	_write("image", m.file, t, head * lens, {
 		"cam": m.cam, "w": int(m.w), "h": int(m.h), "fx": m.fx, "fy": m.fy, "cx": m.cx, "cy": m.cy })
-	changed.emit("%d Fotos, %d Tiefenbilder" % [images, depths])
 
 
 func _long(text: String, field: String) -> int:

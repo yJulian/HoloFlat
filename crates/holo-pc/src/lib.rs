@@ -2,6 +2,7 @@ pub mod backend;
 pub mod demo;
 pub mod recording;
 pub mod server;
+pub mod ui;
 
 use anyhow::{Context, Result};
 use backend::{Backend, Job};
@@ -57,4 +58,27 @@ pub fn import_ply(input: &Path, output: &Path, title: &str) -> Result<Manifest> 
         ..Default::default()
     };
     save_holo(output, &splats, &opt)
+}
+
+/// Command that shows a scan, or all finished ones to choose from, in the Godot viewer.
+pub fn viewer(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> Result<std::process::Command> {
+    anyhow::ensure!(viewer.join("project.godot").is_file(), "kein Viewer in {}", viewer.display());
+    let scans = std::path::absolute(server::scan_folder(data))?;
+    std::fs::create_dir_all(&scans)?;
+    let mut cmd = std::process::Command::new(godot);
+    cmd.arg("--path").arg(viewer).arg("--").arg("--scans").arg(scans);
+    if let Some(f) = file {
+        anyhow::ensure!(f.is_file(), "{} gibt es nicht", f.display());
+        cmd.arg(std::path::absolute(f)?);
+    }
+    Ok(cmd)
+}
+
+/// Starts the viewer and waits until its window is closed.
+pub fn view(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> Result<()> {
+    let status = self::viewer(file, data, viewer, godot)?
+        .status()
+        .with_context(|| format!("{} lässt sich nicht starten", godot.display()))?;
+    anyhow::ensure!(status.success(), "der Viewer wurde mit einem Fehler beendet ({status})");
+    Ok(())
 }

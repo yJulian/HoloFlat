@@ -155,7 +155,8 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     assert_ne!(app.pairing_code(), code, "guessing must invalidate the code");
 
     let session = std::fs::read(rec.join("session.json")).unwrap();
-    let (st, body) = call(&r, "POST", "/api/recordings", "secret", None, session).await;
+    // 6 photos, 6 depth maps and frames.jsonl
+    let (st, body) = call(&r, "POST", "/api/recordings?files=13", "secret", None, session).await;
     assert_eq!(st, StatusCode::CREATED);
     let id = json(&body)["id"].as_str().unwrap().to_string();
 
@@ -174,7 +175,12 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
         }
     }
     let uri = format!("/api/recordings/{id}/files/frames.jsonl");
-    call(&r, "PUT", &uri, "secret", None, std::fs::read(rec.join("frames.jsonl")).unwrap()).await;
+    let lines = std::fs::read(rec.join("frames.jsonl")).unwrap();
+    for _ in 0..2 {
+        call(&r, "PUT", &uri, "secret", None, lines.clone()).await;
+    }
+    let up = app.snapshot().upload.unwrap();
+    assert_eq!((up.received, up.total), (13, Some(13)), "a repeated file must count once");
     assert_eq!(call(&r, "POST", &start, "secret", None, req).await.0, StatusCode::ACCEPTED);
 
     let mut state = String::new();
@@ -188,6 +194,9 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(state, "done");
+    let snap = app.snapshot();
+    assert!(snap.upload.is_none() && snap.contact.unwrap().paired);
+    assert!(snap.jobs[0].ended.is_some());
 
     let scans = json(&call(&r, "GET", "/api/scans", "secret", None, vec![]).await.1);
     assert_eq!(scans[0]["id"], id.as_str());

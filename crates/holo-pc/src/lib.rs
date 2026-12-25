@@ -3,6 +3,7 @@ pub mod demo;
 pub mod recording;
 pub mod server;
 pub mod ui;
+pub mod usb;
 
 use anyhow::{Context, Result};
 use backend::{Backend, Job};

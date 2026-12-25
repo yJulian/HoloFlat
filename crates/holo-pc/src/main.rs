@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use holo_pc::backend::{load_all, Job};
-use holo_pc::{server, ui};
+use holo_pc::{server, ui, usb};
 use std::fs::File;
 use std::io::BufReader;
 use std::net::IpAddr;
@@ -166,6 +166,9 @@ async fn serve(backends: Vec<Arc<dyn holo_pc::backend::Backend>>, data: PathBuf,
     let token = server::load_token(&data)?;
     let app = server::App::start(data, token, backends)?;
     let listener = tokio::net::TcpListener::bind((bind, port)).await.context("Port ist belegt")?;
+    if port == server::DEFAULT_PORT {
+        usb::watch(&app, port);
+    }
     println!("HoloFlat läuft auf {}\nKopplungscode: {}", listener.local_addr()?, app.pairing_code());
     server::serve(app, listener, async {
         let _ = tokio::signal::ctrl_c().await;

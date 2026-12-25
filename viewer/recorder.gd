@@ -5,6 +5,7 @@ extends Node
 
 signal changed(photos: int, hint: String, good: bool)
 signal failed(text: String)
+signal saved(file: String) # complete on the storage and part of the recording
 
 const INTERVAL := 0.4 # shortest time between two photos
 const MAX_TURN := deg_to_rad(35.0) # per second; faster photos are blurred
@@ -192,6 +193,7 @@ func _write(type: String, file: String, t: int, pose: Transform3D, extra: Dictio
 	extra.merge({ "type": type, "file": file, "pos": [pose.origin.x, pose.origin.y, pose.origin.z], "rot": [q.x, q.y, q.z, q.w] })
 	var line := JSON.stringify(extra)
 	_index.store_line("%s,\"t_ns\":%d}" % [line.left(-1), t])
+	saved.emit(file)
 
 
 ## get_environment_depth_map_async() of the vendor plugin 5.2.1 only returns zeros on the

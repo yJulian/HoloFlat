@@ -41,13 +41,42 @@ func _ready() -> void:
 		await click(name_)
 	print(("ok   " if got[0] == "192.168.178.106" else "FAIL ") + "Tippen ergibt " + got[0])
 	await shot("keypad_done")
+	follows()
 	ui.close()
 	var hud := Hud.new()
 	add_child(hud)
-	hud.show_state(34, "Von hier ist alles aufgenommen. Geh weiter oder dreh dich.", QuestUi.WARN)
+	hud.show_state(34, "Von hier ist alles aufgenommen. Geh weiter oder dreh dich.", QuestUi.WARN, "40 von 42 Dateien auf dem PC", true)
 	hud.follow(camera.global_transform, 0.0)
 	await shot("hud")
 	get_tree().quit()
+
+
+func check(ok: bool, what: String) -> void:
+	print(("ok   " if ok else "FAIL ") + what)
+
+
+func follows() -> void:
+	var head := Transform3D(Basis.IDENTITY, Vector3(0, 1.6, 0))
+	ui.place(head)
+	var start := ui.global_position
+	var walk := func(to: Transform3D) -> float:
+		var closest := 9.0
+		for i in 200:
+			ui.follow(to, 0.0139)
+			closest = minf(closest, ui.global_position.distance_to(to.origin))
+		return closest
+	walk.call(head.rotated_local(Vector3.UP, 0.3))
+	check(ui.global_position == start, "bleibt bei kleinen Kopfbewegungen stehen")
+	var turned := head.rotated_local(Vector3.UP, PI * 0.9)
+	var closest: float = walk.call(turned)
+	var there := turned.affine_inverse() * ui.global_position
+	check(there.distance_to(Vector3(0, -0.12, -1.2)) < 0.1, "folgt beim Umdrehen: %s" % there)
+	check(closest > 1.1, "kommt dabei nicht näher: %.2f m" % closest)
+	var away := Transform3D(turned.basis, Vector3(3, 1.2, 1))
+	walk.call(away)
+	there = away.affine_inverse() * ui.global_position
+	check(there.distance_to(Vector3(0, -0.12, -1.2)) < 0.1, "folgt beim Gehen und Hinsetzen: %s" % there)
+	check(ui.global_basis.z.dot((away.origin - ui.global_position).normalized()) > 0.99, "zeigt zur Person")
 
 
 func click(text: String) -> void:

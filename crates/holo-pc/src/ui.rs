@@ -2,6 +2,7 @@
 
 use crate::backend::load_all;
 use crate::server::{self, App, JobView, ScanInfo, Snapshot, Upload};
+use crate::usb::Cable;
 use anyhow::Result;
 use eframe::egui::{
     self, pos2, vec2, Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Id, Label, Layout,
@@ -110,6 +111,9 @@ fn start(runtime: &tokio::runtime::Runtime, opt: &Options) -> Result<Arc<App>> {
             shared.note(format!("Server beendet: {e:#}"));
         }
     });
+    if opt.port == server::DEFAULT_PORT {
+        crate::usb::watch(&app, opt.port);
+    }
     app.note("Server gestartet");
     Ok(app)
 }
@@ -458,17 +462,21 @@ fn state(s: &Snapshot, hidden_error: Option<Instant>) -> (Color32, String, Strin
         return (ACCENT, title, "Du kannst die Brille solange absetzen. Der fertige Raum erscheint dort von selbst in der Liste.".into());
     }
     if let Some(u) = upload(s) {
+        if u.live {
+            let title = format!("Aufnahme läuft, {} Dateien empfangen", u.received);
+            return (ACCENT, title, "Die Brille überträgt die Bilder schon während der Aufnahme.".into());
+        }
         let title = match u.total {
             Some(t) => format!("Empfange Aufnahme, Datei {} von {t}", u.received),
             None => format!("Empfange Aufnahme, bisher {} Dateien", u.received),
         };
         return if u.last.elapsed() < STUCK {
-            (ACCENT, title, "Lass die Brille an und im WLAN, bis alles übertragen ist.".into())
+            (ACCENT, title, "Lass die Brille an und verbunden, bis alles übertragen ist.".into())
         } else if u.total == Some(u.received) {
             (ACCENT, "Aufnahme vollständig empfangen".into(), "Die Berechnung startet, sobald die Brille sie anfordert.".into())
         } else {
             let since = span(u.last.elapsed());
-            (ALERT, "Die Übertragung stockt".into(), format!("Seit {since} kam nichts mehr an. Ist die Brille noch an und im WLAN?"))
+            (ALERT, "Die Übertragung stockt".into(), format!("Seit {since} kam nichts mehr an. Ist die Brille noch an und verbunden?"))
         };
     }
     match last_ended(s) {
@@ -548,22 +556,31 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
         let (color, text) = match &s.contact {
             None => (
                 WEAK,
-                "Noch keine Brille gemeldet. Ist sie im selben WLAN? Falls Windows nach der Firewall fragt, wähl „Zulassen“."
+                "Noch keine Brille gemeldet. Steck sie per USB an oder bring sie ins selbe WLAN."
                     .to_string(),
             ),
             Some(c) => {
                 let recent = c.at.elapsed() < Duration::from_secs(30);
                 let who = if c.paired { "Brille gekoppelt" } else { "Gerät gefunden, noch nicht gekoppelt" };
                 let when = if recent { "gerade aktiv".into() } else { format!("zuletzt vor {}", span(c.at.elapsed())) };
-                let ip = c.from.map_or(String::new(), |ip| format!(" ({ip})"));
+                let ip = c.from.map_or(String::new(), |ip| {
+                    if ip.is_loopback() { ", über USB".into() } else { format!(" ({ip})") }
+                });
                 (if recent { ACCENT } else { WEAK }, format!("{who}, {when}{ip}"))
             }
         };
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.0, color);
-            ui.add(Label::new(RichText::new(text).size(13.0).color(WEAK)).wrap());
-        });
+        let cable = match s.cable {
+            Cable::Ready => Some((ACCENT, "USB-Kabel: Brille angeschlossen und bereit")),
+            Cable::Refused => Some((ALERT, "USB-Kabel: Bestätige in der Brille „USB-Debugging zulassen“.")),
+            Cable::None => None,
+        };
+        for (color, text) in cable.map(|(c, t)| (c, t.to_string())).into_iter().chain([(color, text)]) {
+            ui.horizontal_top(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.0, color);
+                ui.add(Label::new(RichText::new(text).size(13.0).color(WEAK)).wrap());
+            });
+        }
     });
 }
 

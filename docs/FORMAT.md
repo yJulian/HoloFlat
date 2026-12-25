@@ -63,7 +63,9 @@ HTTP auf Port 47110, jede Anfrage außer `/api/pair` mit `Authorization: Bearer 
 | `POST /api/pair` | `{"code":"123456"}` gegen `{"key":"..."}` tauschen, nach 5 Fehlversuchen gilt ein neuer Code |
 | `GET /api/backends` | Backends und ob sie bereit sind |
 | `POST /api/recordings` | Aufnahme anlegen, Inhalt wie `session.json`; optional `?files=N` mit der Zahl der folgenden Dateien, damit der PC den Fortschritt zeigen kann |
-| `PUT /api/recordings/{id}/files/{datei}` | Datei hochladen, `frames.jsonl` zuletzt |
+| `GET /api/recordings/{id}/files` | Namen der schon angekommenen Dateien, um eine Übertragung fortzusetzen |
+| `DELETE /api/recordings/{id}` | verworfene Aufnahme löschen |
+| `PUT /api/recordings/{id}/files/{datei}` | Datei hochladen, bei einer mit `?live=true` angelegten Aufnahme schon während des Aufnehmens; `frames.jsonl` zuletzt |
 | `POST /api/recordings/{id}/job` | berechnen: `backend`, optional `max_splats`, `steps` |
 | `GET`, `DELETE /api/recordings/{id}/job` | Stand abfragen, abbrechen |
 | `GET /api/scans` | fertige Scans |

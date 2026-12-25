@@ -10,6 +10,10 @@ const PIXELS := Vector2i(1200, 800)
 const WIDTH := 1.1 # metres, about 50 degrees wide at arm's length plus a bit
 const DISTANCE := 1.2
 const LOST_DISTANCE := 2.5
+# The window stays still for small movements, so it can be aimed at, and glides along after bigger ones.
+const FOLLOW_ANGLE := deg_to_rad(32.0)
+const FOLLOW_DISTANCE := 0.45
+const FOLLOW_SPEED := 4.0
 
 const BACKGROUND := Color("0e1116f5")
 const SURFACE := Color("1c222c")
@@ -39,6 +43,9 @@ var _hovered: Control
 var _pointer := Vector2(-10, -10)
 var _grabbed := false
 var _grab := Transform3D.IDENTITY
+var _following := false
+var _pressed := false
+var _place := Vector2(DISTANCE, -0.12) # distance and height relative to the head, changed by moving it
 
 
 func _init() -> void:
@@ -426,15 +433,46 @@ func open(head: Transform3D) -> void:
 func close() -> void:
 	visible = false
 	_grabbed = false
+	_following = false
+	_pressed = false
 	_dot.visible = false
 	_ray.visible = false
 
 
 func place(head: Transform3D) -> void:
+	_place = Vector2(DISTANCE, -0.12)
+	_following = false
+	var at: Variant = _target(head)
+	_face(at if at != null else head.origin + Vector3.FORWARD * DISTANCE, head.origin)
+
+
+## Where the window belongs for this head pose, or null while the person looks straight up or down.
+func _target(head: Transform3D) -> Variant:
 	var ahead := -head.basis.z
 	ahead.y = 0.0
-	ahead = ahead.normalized() if ahead.length() > 0.1 else Vector3.FORWARD
-	_face(head.origin + ahead * DISTANCE + Vector3.DOWN * 0.12, head.origin)
+	if ahead.length() < 0.3:
+		return null
+	return head.origin + ahead.normalized() * _place.x + Vector3.UP * _place.y
+
+
+func follow(head: Transform3D, delta: float) -> void:
+	var at: Variant = _target(head)
+	if at == null:
+		return
+	var now := global_position - head.origin
+	var want: Vector3 = at - head.origin
+	var angle := Vector2(now.x, now.z).angle_to(Vector2(want.x, want.z))
+	var off := maxf(absf(Vector2(now.x, now.z).length() - _place.x), absf(now.y - want.y))
+	if absf(angle) > FOLLOW_ANGLE or off > FOLLOW_DISTANCE:
+		_following = true
+	elif absf(angle) < deg_to_rad(1.5) and off < 0.02:
+		_following = false
+	if not _following:
+		return
+	# Around the person instead of straight, so it never comes closer on the way.
+	var k := 1.0 - exp(-FOLLOW_SPEED * delta)
+	var side := Vector2(now.x, now.z).rotated(angle * k).normalized() * lerpf(Vector2(now.x, now.z).length(), _place.x, k)
+	_face(head.origin + Vector3(side.x, lerpf(now.y, want.y, k), side.y), head.origin)
 
 
 ## Stands at `at`, turned so that the person at `eye` looks straight at it.
@@ -445,7 +483,7 @@ func _face(at: Vector3, eye: Vector3) -> void:
 
 
 ## Called every frame with both controllers.
-func update(hands: Array[XRController3D], head: Transform3D) -> void:
+func update(hands: Array[XRController3D], head: Transform3D, delta: float) -> void:
 	if not visible:
 		return
 	if global_position.distance_to(head.origin) > LOST_DISTANCE:
@@ -454,6 +492,10 @@ func update(hands: Array[XRController3D], head: Transform3D) -> void:
 		_active = hands[-1]
 	if _grabbed:
 		_face((_active.global_transform * _grab).origin, head.origin)
+		var off := global_position - head.origin
+		_place = Vector2(clampf(Vector2(off.x, off.z).length(), 0.5, 2.2), clampf(off.y, -0.8, 0.6))
+	elif not _pressed: # a click must land where it was aimed
+		follow(head, delta)
 	var hit: Variant = _hit(_active)
 	if hit == null and not _grabbed:
 		for h in hands: # the other hand takes over by pointing at the window
@@ -518,6 +560,7 @@ func press(hand: XRController3D, down: bool) -> void:
 		move_pointer(_to_pixels(_hit(hand)))
 	elif hand != _active and hand != null:
 		return
+	_pressed = down
 	var e := InputEventMouseButton.new()
 	e.button_index = MOUSE_BUTTON_LEFT
 	e.pressed = down

@@ -3,12 +3,13 @@ extends Node3D
 ## Small strip at the lower edge of the view while recording. It follows the head softly, so it
 ## never blocks the way and never sticks to the eye.
 
-const PIXELS := Vector2i(760, 170)
+const PIXELS := Vector2i(760, 200)
 const WIDTH := 0.5
 
 var _view := SubViewport.new()
 var _count := QuestUi.label("0", 60)
 var _hint := QuestUi.label("", 29)
+var _pc := QuestUi.label("", 22, QuestUi.MUTED)
 var _stripe := Panel.new()
 
 
@@ -47,12 +48,15 @@ func _init() -> void:
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	words.add_child(_hint)
 	words.add_child(QuestUi.label("Y oder B beendet die Aufnahme", 22, QuestUi.MUTED))
+	words.add_child(_pc)
 	row.add_child(words)
 
 
-func show_state(photos: int, hint: String, color: Color) -> void:
+func show_state(photos: int, hint: String, color: Color, pc: String, pc_ok: bool) -> void:
 	_count.text = str(photos)
 	_hint.text = hint
+	_pc.text = "Übertragung: " + pc
+	_pc.add_theme_color_override("font_color", QuestUi.MUTED if pc_ok else QuestUi.WARN)
 	_stripe.add_theme_stylebox_override("panel", QuestUi.box(color, 6))
 
 

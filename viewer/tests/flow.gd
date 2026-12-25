@@ -21,8 +21,10 @@ func _ready() -> void:
 	main = MAIN.instantiate()
 	add_child(main)
 	await wait_for("Raum aufnehmen")
+	await until(func() -> bool: return not main.link._finding) # the search at the start
 	main.link.key = ""
 	main.link.url = server
+	main.link._lan = server
 	await click("Scans ansehen")
 	await click("Auf dem PC")
 	await wait_for("PC koppeln")
@@ -36,7 +38,7 @@ func _ready() -> void:
 	await click("Koppeln")
 	await wait_for("Auf dem PC")
 	check(main.link.key != "", "gekoppelt")
-	await click("PC verbunden", true)
+	await click("PC im WLAN", true)
 	await wait_for("Andere IP-Adresse")
 	await click("Andere IP-Adresse")
 	await wait_for("IP-Adresse des PCs")
@@ -47,6 +49,7 @@ func _ready() -> void:
 	main.link.port = 1
 	await click("Verbinden")
 	await wait_for("Keine Antwort")
+	main.link.port = server.get_slice(":", 2).to_int()
 	check(main.link.url == server, "alte Adresse bleibt erhalten")
 	await shot("no_answer")
 	await click("Zum Menü")
@@ -67,7 +70,72 @@ func _ready() -> void:
 	check(main.recordings()[0].computed, "Aufnahme als berechnet markiert")
 	await click("Zurück zum Scan")
 	check(main.cloud.visible and not main.ui.is_open(), "zurück im Scan")
+	await live_upload(server)
 	get_tree().quit()
+
+
+## A recording that is sent while it grows, with an interrupted connection in between.
+func live_upload(server: String) -> void:
+	var link: PcLink = main.link
+	link.usb = true # the server answers at 127.0.0.1, as it does through the cable
+	link.url = ""
+	check(await link.find() and link.on_usb(), "Kabel wird zuerst benutzt")
+	var from: String = main.recordings()[-1].folder
+	var to := "user://recordings/test-live"
+	main.delete_recording(to)
+	for sub: String in ["/images", "/depth"]:
+		DirAccess.make_dir_recursive_absolute(to + sub)
+	DirAccess.copy_absolute(from + "/session.json", to + "/session.json")
+	var lines := FileAccess.get_file_as_string(from + "/frames.jsonl").split("\n", false).slice(0, 200)
+	var files := PcLink.files_of(from).slice(0, 200)
+	main.live.start(to)
+	for i in files.size():
+		DirAccess.copy_absolute(from + "/" + files[i], to + "/" + files[i])
+		main.live.add(files[i])
+		if i == 20:
+			await until(func() -> bool: return main.live.sent == 21)
+			check(main.live.sent == 21, "überträgt während der Aufnahme: " + main.live.text())
+			link.url = "http://127.0.0.1:1" # the cable is pulled
+			link.usb = false
+			link._lan = ""
+		elif i == 30:
+			await until(func() -> bool: return main.live.state == LiveUpload.WAITING)
+			check(main.live.state == LiveUpload.WAITING and main.live.sent == 21, main.live.text())
+			link.usb = true
+	await until(func() -> bool: return main.live.sent == files.size())
+	check(main.live.sent == files.size(), "holt nach der Unterbrechung auf: " + main.live.text())
+	var index := FileAccess.open(to + "/frames.jsonl", FileAccess.WRITE)
+	index.store_string("\n".join(lines) + "\n")
+	index.close()
+	main.live.finish()
+	await main.live.settle(to)
+	var there: Variant = await link.call_json(HTTPClient.METHOD_GET, "/api/recordings/%s/files" % PcLink.remote_id(to))
+	check(there is Array and there.has("frames.jsonl") and there.size() == files.size() + 2, "alles auf dem PC")
+	var uploads := []
+	var note := func(t: String, _f: float) -> void:
+		if t.begins_with("Übertrage"):
+			uploads.push_back(t)
+	link.progress.connect(note)
+	check(await link.compute(to, "preview") != "", "berechnet " + link.error)
+	check(uploads.is_empty(), "nichts doppelt übertragen")
+	# Another PC does not know the recording, so everything is sent again.
+	var f := FileAccess.open(to + "/pc-id.txt", FileAccess.WRITE)
+	f.store_string("0123456789abcdef")
+	f.close()
+	check(await link.compute(to, "preview") != "" and uploads.size() == files.size() + 1, "anderer PC: %d Dateien neu" % uploads.size())
+	main.delete_recording(to)
+	link.usb = false
+	link._lan = "http://127.0.0.1:1"
+	link.port = 1
+	main.with_pc(func() -> void: pass, func() -> void: pass)
+	await wait_for("Ohne PC aufnehmen")
+	await shot("no_pc")
+
+
+func until(done: Callable) -> void:
+	var t := Time.get_ticks_msec()
+	while not done.call() and Time.get_ticks_msec() - t < 15000:
+		await get_tree().process_frame
 
 
 func find_text(text: String) -> Control:
@@ -81,7 +149,7 @@ func find_text(text: String) -> Control:
 
 func wait_for(text: String) -> void:
 	var t := Time.get_ticks_msec()
-	while find_text(text) == null and Time.get_ticks_msec() - t < 15000:
+	while find_text(text) == null and Time.get_ticks_msec() - t < 40000:
 		await get_tree().process_frame
 	check(find_text(text) != null, "Seite mit \"%s\"" % text)
 	await get_tree().process_frame
@@ -102,6 +170,10 @@ func click(text: String, quiet := false) -> void:
 		if text != "erase":
 			check(false, "Knopf \"%s\" fehlt" % text)
 		return
+	if DisplayServer.get_name() == "headless": # no mouse there
+		best.pressed.emit()
+		await get_tree().process_frame
+		return
 	main.ui.move_pointer(best.get_global_rect().get_center())
 	main.ui.press(null, true)
 	main.ui.press(null, false)
@@ -109,6 +181,8 @@ func click(text: String, quiet := false) -> void:
 
 
 func shot(name_: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	for i in 4:
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw

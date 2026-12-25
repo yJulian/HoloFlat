@@ -2,13 +2,14 @@
 
 use crate::backend::{Backend, Job};
 use crate::recording::{allowed_file, Session};
+use crate::usb::Cable;
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{body::Bytes, Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -72,6 +73,8 @@ pub struct Upload {
     pub received: u32,
     /// Only known if the headset announced it.
     pub total: Option<u32>,
+    /// The headset is still recording, so pauses are normal.
+    pub live: bool,
     pub bytes: u64,
     pub started: Instant,
     pub last: Instant,
@@ -103,6 +106,7 @@ pub struct Contact {
 pub struct Snapshot {
     pub code: String,
     pub contact: Option<Contact>,
+    pub cable: Cable,
     /// The upload that received data last.
     pub upload: Option<Upload>,
     /// In the order they were queued.
@@ -133,6 +137,7 @@ pub struct App {
     queue: mpsc::Sender<Queued>,
     uploads: Mutex<HashMap<String, Upload>>,
     contact: Mutex<Option<Contact>>,
+    cable: Mutex<Cable>,
     log: Mutex<VecDeque<(SystemTime, String)>>,
 }
 
@@ -201,6 +206,7 @@ impl App {
             queue,
             uploads: Mutex::default(),
             contact: Mutex::default(),
+            cable: Mutex::default(),
             log: Mutex::default(),
         });
         let weak = Arc::downgrade(&app);
@@ -223,6 +229,7 @@ impl App {
         Snapshot {
             code: self.pairing_code(),
             contact: *self.contact.lock().unwrap(),
+            cable: *self.cable.lock().unwrap(),
             upload: self.uploads.lock().unwrap().values().max_by_key(|u| u.last).cloned(),
             jobs,
             log: self.log.lock().unwrap().iter().cloned().collect(),
@@ -238,13 +245,24 @@ impl App {
         }
     }
 
+    pub fn set_cable(&self, now: Cable) {
+        let before = std::mem::replace(&mut *self.cable.lock().unwrap(), now);
+        if before != now {
+            self.note(match now {
+                Cable::Ready => "Brille über USB-Kabel erreichbar",
+                Cable::Refused => "Gerät am USB-Kabel, aber USB-Debugging ist dort nicht zugelassen",
+                Cable::None => "USB-Kabel getrennt",
+            });
+        }
+    }
+
     fn seen(&self, from: Option<IpAddr>, paired: bool) {
         let mut contact = self.contact.lock().unwrap();
         let known = contact.is_some_and(|c| c.from == from);
         let was_paired = known && contact.is_some_and(|c| c.paired);
         *contact = Some(Contact { at: Instant::now(), from, paired: paired || was_paired });
         drop(contact);
-        let ip = from.map_or(String::new(), |ip| format!(" ({ip})"));
+        let ip = from.map_or(String::new(), |ip| if ip.is_loopback() { " (USB)".into() } else { format!(" ({ip})") });
         if paired && !was_paired {
             self.note(format!("Brille verbunden{ip}"));
         } else if !known {
@@ -292,18 +310,19 @@ impl App {
         }
     }
 
-    fn begin_upload(&self, id: &str, total: Option<u32>) {
+    fn begin_upload(&self, id: &str, total: Option<u32>, live: bool) {
         let (title, now) = (self.title(id), Instant::now());
         self.note(format!("Aufnahme wird empfangen: {title}"));
         let mut uploads = self.uploads.lock().unwrap();
         uploads.retain(|_, u| u.last.elapsed() < Duration::from_secs(600));
-        let upload = Upload { title, received: 0, total, bytes: 0, started: now, last: now, pace: Pace::default() };
+        let upload =
+            Upload { title, received: 0, total, live, bytes: 0, started: now, last: now, pace: Pace::default() };
         uploads.insert(id.into(), upload);
     }
 
-    fn count_upload(&self, id: &str, bytes: u64, again: bool) {
+    fn count_upload(&self, id: &str, file: &str, bytes: u64, again: bool) {
         if !self.uploads.lock().unwrap().contains_key(id) {
-            self.begin_upload(id, None); // the program was restarted in between
+            self.begin_upload(id, None, false); // the program was restarted in between
         }
         if let Some(u) = self.uploads.lock().unwrap().get_mut(id) {
             u.received += !again as u32;
@@ -311,6 +330,9 @@ impl App {
             u.last = Instant::now();
             // More files than announced: the total is worthless.
             u.total = u.total.filter(|t| u.received <= *t);
+            if file == "frames.jsonl" {
+                (u.live, u.total) = (false, Some(u.received)); // always the last one
+            }
             if let Some(t) = u.total {
                 u.pace.update(u.received as f32 / t as f32);
             }
@@ -404,8 +426,8 @@ async fn auth(State(app): State<Shared>, peer: Peer, req: Request, next: Next) -
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    let same = given.len() == app.token.len()
-        && given.bytes().zip(app.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
+    let same =
+        given.len() == app.token.len() && given.bytes().zip(app.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
     app.seen(ip(&peer), same);
     if same {
         next.run(req).await
@@ -458,6 +480,9 @@ async fn list_backends(State(app): State<Shared>) -> Result<impl IntoResponse, F
 struct CreateQuery {
     /// Number of files that will follow, only for display.
     files: Option<u32>,
+    /// Files arrive while the headset is still recording.
+    #[serde(default)]
+    live: bool,
 }
 
 async fn create(
@@ -473,7 +498,7 @@ async fn create(
     tokio::fs::create_dir_all(dir.join("images")).await?;
     tokio::fs::create_dir_all(dir.join("depth")).await?;
     tokio::fs::write(dir.join("session.json"), serde_json::to_vec_pretty(&s)?).await?;
-    app.begin_upload(&id, q.files.filter(|n| *n > 0));
+    app.begin_upload(&id, q.files.filter(|n| *n > 0), q.live);
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
 }
 
@@ -495,7 +520,43 @@ async fn upload(
     tokio::fs::write(&tmp, &body).await?;
     let again = dir.join(&file).exists();
     tokio::fs::rename(&tmp, dir.join(&file)).await?;
-    app.count_upload(&id, body.len() as u64, again);
+    app.count_upload(&id, &file, body.len() as u64, again);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Names of the files that have arrived, so an interrupted upload continues where it stopped.
+async fn list_files(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<Json<Vec<String>>, Fail> {
+    check_id(&id)?;
+    let dir = app.recording(&id);
+    if !dir.is_dir() {
+        return Err(missing("unknown recording"));
+    }
+    let mut names = Vec::new();
+    for sub in ["", "images/", "depth/"] {
+        for e in std::fs::read_dir(dir.join(sub))? {
+            let name = format!("{sub}{}", e?.file_name().to_string_lossy());
+            if allowed_file(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(Json(names))
+}
+
+/// For recordings the headset has thrown away.
+async fn drop_recording(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, Fail> {
+    check_id(&id)?;
+    if app.jobs.lock().unwrap().get(&id).is_some_and(|e| matches!(e.view.status.state, "queued" | "running")) {
+        return Err(Fail(StatusCode::CONFLICT, "this recording is being computed".into()));
+    }
+    let dir = app.recording(&id);
+    if !dir.is_dir() {
+        return Err(missing("unknown recording"));
+    }
+    tokio::fs::remove_dir_all(dir).await?;
+    app.uploads.lock().unwrap().remove(&id);
+    app.note("Aufnahme in der Brille verworfen");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -528,10 +589,8 @@ async fn start_job(
     if !(1_000..=20_000_000).contains(&r.max_splats) || !(1..=200_000).contains(&r.steps) {
         return Err(bad("max_splats or steps out of range"));
     }
-    let backend =
-        app.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
-    let status =
-        JobStatus { state: "queued", progress: 0.0, message: String::new(), backend: r.backend.clone() };
+    let backend = app.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
+    let status = JobStatus { state: "queued", progress: 0.0, message: String::new(), backend: r.backend.clone() };
     let cancel = Arc::new(AtomicBool::new(false));
     let view = JobView {
         id: id.clone(),
@@ -609,11 +668,7 @@ async fn list_scans(State(app): State<Shared>) -> Result<impl IntoResponse, Fail
     Ok(Json(tokio::task::spawn_blocking(move || scans(&app.data)).await??))
 }
 /// Supports byte ranges, so the headset can fetch single chunks.
-async fn get_scan(
-    State(app): State<Shared>,
-    UrlPath(id): UrlPath<String>,
-    req: Request,
-) -> Result<Response, Fail> {
+async fn get_scan(State(app): State<Shared>, UrlPath(id): UrlPath<String>, req: Request) -> Result<Response, Fail> {
     check_id(&id)?;
     let res = ServeFile::new(app.scan(&id)).oneshot(req).await?;
     Ok(res.map(Body::new))
@@ -623,6 +678,8 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/backends", get(list_backends))
         .route("/api/recordings", post(create))
+        .route("/api/recordings/{id}", delete(drop_recording))
+        .route("/api/recordings/{id}/files", get(list_files))
         .route("/api/recordings/{id}/files/{*file}", put(upload))
         .route("/api/recordings/{id}/job", post(start_job).get(job_status).delete(cancel_job))
         .route("/api/scans", get(list_scans))
@@ -655,8 +712,7 @@ pub async fn serve(
 /// Answers the headset's search broadcast, so nobody has to type an IP address.
 async fn discovery(app: &App, addr: SocketAddr) -> Result<()> {
     let socket = tokio::net::UdpSocket::bind(addr).await?;
-    let reply =
-        serde_json::to_vec(&serde_json::json!({ "service": "holoflat", "version": 1, "port": addr.port() }))?;
+    let reply = serde_json::to_vec(&serde_json::json!({ "service": "holoflat", "version": 1, "port": addr.port() }))?;
     let mut buf = [0u8; 64];
     loop {
         // Windows reports unreachable earlier recipients as receive errors; keep listening.

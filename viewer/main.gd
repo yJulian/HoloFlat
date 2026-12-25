@@ -26,6 +26,7 @@ var pitch := 0.0
 var library: Library
 var link := PcLink.new()
 var recorder := Recorder.new()
+var live := LiveUpload.new()
 var ui: QuestUi
 var hud: Hud
 var left_hand: XRController3D
@@ -35,6 +36,8 @@ var _boundary: Object
 var _boundary_retry := 0.0
 var _scan_origin := Transform3D.IDENTITY
 var _computing := false
+var _link_check := 0.0
+var _checking := false
 
 
 func _ready() -> void:
@@ -54,6 +57,9 @@ func _ready() -> void:
 	origin.add_child(left_hand)
 	add_child(link)
 	add_child(recorder)
+	add_child(live)
+	live.setup(link)
+	recorder.saved.connect(live.add)
 	recorder.setup(camera)
 	recorder.failed.connect(notice)
 	for hand: XRController3D in [left_hand, right_hand]:
@@ -96,7 +102,7 @@ func _ready() -> void:
 		hud = Hud.new()
 		add_child(hud)
 		recorder.changed.connect(func(photos: int, hint: String, good: bool) -> void:
-			hud.show_state(photos, hint, QuestUi.GOOD if good else QuestUi.WARN))
+			hud.show_state(photos, hint, QuestUi.GOOD if good else QuestUi.WARN, live.text(), live.state != LiveUpload.WAITING))
 		set_passthrough(true)
 
 	var file := ""
@@ -317,7 +323,8 @@ func delete_recording(folder: String) -> void:
 
 
 func _show_link(connected: bool) -> void:
-	ui.set_pc("PC verbunden" if connected else "Kein PC", QuestUi.GOOD if connected else QuestUi.WARN)
+	var way := "PC über USB" if link.on_usb() else "PC im WLAN"
+	ui.set_pc(way if connected else "Kein PC", QuestUi.GOOD if connected else QuestUi.WARN)
 
 
 ## Quietly at the start, so the first page already shows whether the PC is there.
@@ -326,35 +333,54 @@ func look_for_pc() -> void:
 	_show_link(found and link.status != 401)
 
 
+## Notices when the cable is plugged in or pulled while a page is open.
+func _watch_cable(delta: float) -> void:
+	_link_check -= delta
+	if _link_check > 0.0 or _checking or not link.usb:
+		return
+	_link_check = 3.0
+	_checking = true
+	var before := link.on_usb()
+	if await link.try_usb():
+		if not before:
+			_show_link(link.status != 401)
+	elif before:
+		await look_for_pc()
+	_checking = false
+
+
 ## Runs `then` once the PC is found and paired, asking the person for whatever is missing.
-func with_pc(then: Callable) -> void:
+## `without` is what can be done instead without a PC, if anything.
+func with_pc(then: Callable, without := Callable()) -> void:
 	var page := ui.show_progress("PC verbinden", "Der PC wird gesucht")
 	var found := await link.find()
 	if page != ui.page:
 		return
 	if not found:
 		_show_link(false)
-		no_pc_page(then)
+		no_pc_page(then, without)
 		return
 	var ok := await link.answers()
 	if page != ui.page:
 		return
 	if ok and link.status == 401:
 		_show_link(false)
-		code_page(then)
+		code_page(then, without)
 	elif ok:
 		_show_link(true)
 		then.call()
 	else:
-		no_pc_page(then)
+		no_pc_page(then, without)
 
 
-func no_pc_page(then: Callable) -> void:
-	ui.show_message("Kein PC gefunden", "Starte HoloFlat auf dem PC. Beide Geräte müssen im selben WLAN sein.\nDie IP-Adresse steht dort im Fenster.", [
-		["IP-Adresse eingeben", address_page.bind(then)], ["Nochmal suchen", with_pc.bind(then)]], main_menu)
+func no_pc_page(then: Callable, without := Callable()) -> void:
+	var buttons := [["Nochmal suchen", with_pc.bind(then, without)], ["IP-Adresse eingeben", address_page.bind(then, without)]]
+	if without.is_valid():
+		buttons.push_back(["Ohne PC aufnehmen", without])
+	ui.show_message("Kein PC verbunden", "Starte HoloFlat auf dem PC und steck die Brille per USB an.\nOhne Kabel müssen beide im selben WLAN sein.", buttons, main_menu)
 
 
-func address_page(then: Callable) -> void:
+func address_page(then: Callable, without := Callable()) -> void:
 	var start := link.address() if link.address() != "" else PcLink.address_start()
 	ui.show_keypad("IP-Adresse des PCs", "Sie steht auf dem PC im HoloFlat-Fenster.", start, 15, true, "Verbinden",
 			func(t: String) -> bool: return t.count(".") == 3 and t.is_valid_ip_address(),
@@ -364,15 +390,15 @@ func address_page(then: Callable) -> void:
 				if page != ui.page:
 					return
 				if ok:
-					with_pc(then)
+					with_pc(then, without)
 				else:
 					_show_link(false)
 					ui.show_message("Keine Antwort", "Unter %s antwortet HoloFlat nicht. Läuft das Programm dort?\nWenn ja, blockiert vermutlich die Windows-Firewall die Verbindung." % t, [
-						["Adresse ändern", address_page.bind(then)], ["Zum Menü", main_menu]], main_menu),
+						["Adresse ändern", address_page.bind(then, without)], ["Zum Menü", main_menu]], main_menu),
 			main_menu)
 
 
-func code_page(then: Callable) -> void:
+func code_page(then: Callable, without := Callable()) -> void:
 	ui.show_keypad("PC koppeln", "Gib den Kopplungscode ein. Er steht auf dem PC im HoloFlat-Fenster.", "", 6, false, "Koppeln",
 			func(t: String) -> bool: return t.length() == 6,
 			func(t: String) -> void:
@@ -386,13 +412,13 @@ func code_page(then: Callable) -> void:
 				else:
 					var wrong := link.status == 401
 					ui.show_message("Koppeln fehlgeschlagen", "Der Code stimmt nicht." if wrong else link.error, [
-						["Nochmal eingeben", code_page.bind(then)], ["Zum Menü", main_menu]], main_menu),
-			main_menu)
+						["Nochmal eingeben", code_page.bind(then, without)], ["Zum Menü", main_menu]], main_menu),
+			no_pc_page.bind(then, without) if without.is_valid() else main_menu)
 
 
 func pc_page() -> void:
 	with_pc(func() -> void:
-		ui.show_message("PC verbunden", "Adresse: %s" % link.address(), [
+		ui.show_message("PC verbunden", "Die Brille hängt am USB-Kabel." if link.on_usb() else "Adresse: %s" % link.address(), [
 			["Scans auf dem PC", pc_scans_page], ["Andere IP-Adresse", address_page.bind(pc_page)]], main_menu))
 
 
@@ -439,22 +465,31 @@ func start_recording() -> void:
 			if not r[1]:
 				notice("Ohne Kamera- und Raumdaten-Freigabe kann die Brille nicht aufnehmen.")
 				return
+	with_pc(_record.bind(true), _record.bind(false))
+
+
+## With a PC the photos are sent while recording, so there is no long upload at the end.
+func _record(with_live: bool) -> void:
 	set_passthrough(true)
 	_scan_origin = origin.transform
 	origin.transform = Transform3D.IDENTITY
-	if recorder.start():
-		ui.close()
-	else:
+	if not recorder.start():
 		origin.transform = _scan_origin
+		return
+	if with_live:
+		live.start(recorder.folder)
+	ui.close()
 
 
 func _finish_recording() -> void:
 	await recorder.stop()
+	live.finish()
 	origin.transform = _scan_origin
 	hud.visible = false
 	ui.open(camera.global_transform)
 	if recorder.images < 10 or recorder.depths < 5:
 		var text := "Zu wenig aufgenommen (%d Fotos). Geh für einen Scan 1 bis 2 Minuten durchs Zimmer." % recorder.images
+		live.discard()
 		delete_recording(recorder.folder)
 		notice(text)
 		return
@@ -476,6 +511,8 @@ func _compute_now(folder: String) -> void:
 		if page == ui.page:
 			ui.set_progress(text, fraction)
 	link.progress.connect(show)
+	show.call("Die letzten Bilder werden übertragen", -1.0)
+	await live.settle(folder)
 	var path := ""
 	var problem := ""
 	var backends: Variant = await link.call_json(HTTPClient.METHOD_GET, "/api/backends")
@@ -518,7 +555,7 @@ func _process(delta: float) -> void:
 		cloud.update_order(camera.global_position)
 	if in_vr:
 		_hide_boundary(delta)
-		_vr_controls()
+		_vr_controls(delta)
 		if recorder.running:
 			hud.follow(camera.global_transform, delta)
 	elif shot_path == "":
@@ -556,9 +593,10 @@ func _on_release(button: String, hand: XRController3D) -> void:
 
 
 ## Stick forward aims, letting go jumps. Stick sideways turns in steps.
-func _vr_controls() -> void:
+func _vr_controls(delta: float) -> void:
 	if ui.is_open():
-		ui.update([left_hand, right_hand], camera.global_transform)
+		_watch_cable(delta)
+		ui.update([left_hand, right_hand], camera.global_transform, delta)
 		return
 	var stick := right_hand.get_vector2("primary")
 	if passthrough:

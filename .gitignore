@@ -1,0 +1,6 @@
+/target
+/data
+/viewer/.godot
+/viewer/*.holo
+/demo
+*.holo

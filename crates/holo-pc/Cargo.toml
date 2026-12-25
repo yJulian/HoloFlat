@@ -1,0 +1,27 @@
+[package]
+name = "holo-pc"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "holoflat"
+path = "src/main.rs"
+
+[lib]
+name = "holo_pc"
+path = "src/lib.rs"
+
+[dependencies]
+holo-format = { path = "../holo-format" }
+anyhow.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }

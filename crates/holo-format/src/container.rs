@@ -1,0 +1,211 @@
+//! `.holo`: a ZIP with uncompressed entries, so any part can be read by byte range.
+
+use crate::{chunk, Splat};
+use anyhow::{ensure, Context, Result};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, Write};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+pub const VERSION: u32 = 1;
+pub const MIMETYPE: &str = "application/x-holoflat";
+const MAX_MANIFEST: u64 = 64 << 20;
+const MAX_CHUNK: u64 = 1 << 30;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Room,
+    Object,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Spawn {
+    pub position: [f32; 3],
+    /// Rotation around +Y in radians; 0 looks along -Z.
+    pub yaw: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChunkInfo {
+    pub file: String,
+    pub count: u32,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Manifest {
+    pub format: String,
+    pub version: u32,
+    pub title: String,
+    pub kind: Kind,
+    pub created_unix: u64,
+    /// Backend that computed the scan.
+    pub generator: String,
+    pub splat_count: u64,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub spawn: Spawn,
+    /// Edge length of a walkable cell in metres.
+    pub walk_cell: f32,
+    /// Floor points the viewer may teleport to. Empty means unknown.
+    pub walkable: Vec<[f32; 3]>,
+    pub chunks: Vec<ChunkInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WriteOptions {
+    pub title: String,
+    pub kind: Kind,
+    pub generator: String,
+    pub created_unix: u64,
+    pub spawn: Spawn,
+    pub walk_cell: f32,
+    pub walkable: Vec<[f32; 3]>,
+    pub chunk_size: f32,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self {
+            title: "Scan".into(),
+            kind: Kind::Room,
+            generator: "unknown".into(),
+            created_unix: 0,
+            spawn: Spawn::default(),
+            walk_cell: 0.25,
+            walkable: Vec::new(),
+            chunk_size: 2.0,
+        }
+    }
+}
+
+pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) -> Result<Manifest> {
+    ensure!(!splats.is_empty(), "the scan contains no splats");
+    ensure!(splats.iter().all(Splat::is_finite), "the scan contains invalid splats");
+    ensure!(opt.chunk_size > 0.0, "chunk size must be positive");
+
+    let mut cells: BTreeMap<[i32; 3], Vec<Splat>> = BTreeMap::new();
+    for s in splats {
+        let key = (s.position / opt.chunk_size).floor().as_ivec3().to_array();
+        cells.entry(key).or_default().push(*s);
+    }
+    let mut chunks = Vec::new();
+    let mut blobs = Vec::new();
+    for (i, mut list) in cells.into_values().enumerate() {
+        // Most important first: every prefix of a chunk is a usable lower level of detail.
+        list.sort_by(|a, b| b.importance().total_cmp(&a.importance()));
+        let (lo, hi) = chunk::bounds(&list);
+        chunks.push(ChunkInfo {
+            file: format!("splats/{i:05}.hsp"),
+            count: list.len() as u32,
+            min: lo.to_array(),
+            max: hi.to_array(),
+        });
+        blobs.push(chunk::encode(&list));
+    }
+    let (lo, hi) = chunk::bounds(splats);
+    let manifest = Manifest {
+        format: "holoflat".into(),
+        version: VERSION,
+        title: opt.title.clone(),
+        kind: opt.kind,
+        created_unix: opt.created_unix,
+        generator: opt.generator.clone(),
+        splat_count: splats.len() as u64,
+        min: lo.to_array(),
+        max: hi.to_array(),
+        spawn: opt.spawn.clone(),
+        walk_cell: opt.walk_cell,
+        walkable: opt.walkable.clone(),
+        chunks,
+    };
+
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut zip = ZipWriter::new(out);
+    zip.start_file("mimetype", stored)?;
+    zip.write_all(MIMETYPE.as_bytes())?;
+    zip.start_file("manifest.json", stored)?;
+    zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+    for (info, blob) in manifest.chunks.iter().zip(&blobs) {
+        zip.start_file(info.file.as_str(), stored)?;
+        zip.write_all(blob)?;
+    }
+    zip.finish()?.flush()?;
+    Ok(manifest)
+}
+
+fn entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64) -> Result<Vec<u8>> {
+    let file = zip.by_name(name).with_context(|| format!("{name} is missing"))?;
+    ensure!(file.size() <= limit, "{name} is too large");
+    let mut data = Vec::new();
+    file.take(limit).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn manifest_of<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(&entry(zip, "manifest.json", MAX_MANIFEST)?)?;
+    ensure!(m.format == "holoflat", "not a HoloFlat file");
+    ensure!(m.version <= VERSION, "file version {} is newer than this program", m.version);
+    Ok(m)
+}
+
+pub fn read_manifest(input: impl Read + Seek) -> Result<Manifest> {
+    manifest_of(&mut ZipArchive::new(input)?)
+}
+
+/// Reads and checks everything (ZIP checksums included).
+pub fn read_splats(input: impl Read + Seek) -> Result<(Manifest, Vec<Splat>)> {
+    let mut zip = ZipArchive::new(input)?;
+    let m = manifest_of(&mut zip)?;
+    let mut all = Vec::new();
+    for c in &m.chunks {
+        let part = chunk::decode(&entry(&mut zip, &c.file, MAX_CHUNK)?)?;
+        ensure!(part.len() == c.count as usize, "{} is incomplete", c.file);
+        all.extend(part);
+    }
+    ensure!(all.len() as u64 == m.splat_count, "splat count does not match the manifest");
+    Ok((m, all))
+}
+
+/// Centre of the bounds, a neutral starting point for files without a recording.
+pub fn default_spawn(splats: &[Splat]) -> Spawn {
+    let (lo, hi) = chunk::bounds(splats);
+    let c: Vec3 = (lo + hi) / 2.0;
+    Spawn { position: [c.x, lo.y, c.z], yaw: 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Quat;
+    use std::io::Cursor;
+
+    #[test]
+    fn container_round_trip_orders_by_importance_and_detects_damage() {
+        let splats: Vec<Splat> = (0..500)
+            .map(|i| Splat {
+                position: Vec3::new((i % 10) as f32, (i % 3) as f32, -(i as f32) / 50.0),
+                scale: Vec3::splat(0.005 + (i % 7) as f32 * 0.01),
+                rotation: Quat::IDENTITY,
+                color: Vec3::splat(0.5),
+                opacity: 0.9,
+            })
+            .collect();
+        let mut buf = Cursor::new(Vec::new());
+        write_holo(&mut buf, &splats, &WriteOptions::default()).unwrap();
+        let mut raw = buf.into_inner();
+        let (m, back) = read_splats(Cursor::new(&raw)).unwrap();
+        assert_eq!(back.len(), 500);
+        assert!(m.chunks.len() > 1);
+        let first = &back[..m.chunks[0].count as usize];
+        assert!(first.windows(2).all(|w| w[0].importance() >= w[1].importance() * 0.95));
+
+        let at = raw.windows(4).position(|w| w == chunk::MAGIC).unwrap() + 60;
+        raw[at] ^= 0xff;
+        assert!(read_splats(Cursor::new(&raw)).is_err());
+    }
+}

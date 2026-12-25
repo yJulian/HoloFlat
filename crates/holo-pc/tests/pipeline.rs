@@ -1,0 +1,189 @@
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use glam::Vec3;
+use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
+use holo_pc::recording::allowed_file;
+use holo_pc::server::{router, App};
+use std::path::{Path, PathBuf};
+use std::sync::{atomic::Ordering, Arc};
+use tower::ServiceExt;
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("holoflat-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn job(rec: &Path, work: PathBuf) -> Job {
+    Job {
+        recording: rec.into(),
+        work_dir: work,
+        max_splats: 60_000,
+        steps: 10,
+        progress: Arc::new(|_, _| {}),
+        cancel: Default::default(),
+    }
+}
+
+#[test]
+fn preview_rebuilds_the_demo_room_in_place_and_in_colour() {
+    let t = Temp::new("preview");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 45).unwrap();
+    let out = t.0.join("room.holo");
+    let m = holo_pc::process(&Preview, &job(&rec, t.0.join("work")), &out).unwrap();
+    assert!(m.splat_count > 10_000 && m.splat_count <= 60_000);
+    // The room is 5 x 2.6 x 4 m.
+    let (lo, hi) = (Vec3::from(m.min), Vec3::from(m.max));
+    assert!(lo.distance(Vec3::new(-2.5, 0.0, -2.0)) < 0.1, "{lo}");
+    assert!(hi.distance(Vec3::new(2.5, 2.6, 2.0)) < 0.1, "{hi}");
+    assert!(!m.walkable.is_empty() && m.walkable.iter().all(|c| c[1] == 0.0));
+
+    // Surfaces must carry their own colour, which fails if any axis or image row is flipped.
+    let (_, splats) = holo_format::read_splats(std::fs::File::open(&out).unwrap()).unwrap();
+    let mean = |lo: [f32; 3], hi: [f32; 3]| {
+        let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+        let c: Vec<Vec3> = splats
+            .iter()
+            .filter(|s| s.position.cmpge(lo).all() && s.position.cmple(hi).all())
+            .map(|s| s.color)
+            .collect();
+        assert!(c.len() > 20, "region is empty");
+        c.iter().sum::<Vec3>() / c.len() as f32
+    };
+    let sofa = mean([-2.2, 0.40, -1.5], [-0.6, 0.5, -1.1]);
+    assert!(sofa.z > sofa.x + 0.2, "sofa should be blue: {sofa}");
+    let ceiling = mean([-1.0, 2.55, -1.0], [1.0, 2.65, 1.0]);
+    assert!(ceiling.min_element() > 0.8, "ceiling should be white: {ceiling}");
+    let window = mean([2.45, 1.1, -0.6], [2.55, 1.9, 0.6]);
+    assert!(window.z > window.x + 0.15, "window should be light blue: {window}");
+    // Splats lie flat on the surface.
+    let floor = splats.iter().filter(|s| s.position.y < 0.01 && s.position.x.abs() < 0.3 && s.position.z.abs() < 0.3);
+    for s in floor {
+        assert!((s.rotation * Vec3::Z).y.abs() > 0.95);
+    }
+}
+
+fn external(script: &str) -> ProcessBackend {
+    let (program, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+    ProcessBackend {
+        id: "test".into(),
+        label: "Test".into(),
+        compute: "cpu".into(),
+        program: program.into(),
+        args: vec![flag.into(), script.into()],
+        result: "result.ply".into(),
+        probe_args: vec![],
+    }
+}
+
+#[test]
+fn external_backend_reports_missing_result_failure_and_cancel() {
+    let t = Temp::new("external");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 3).unwrap();
+    let j = job(&rec, t.0.join("work"));
+
+    let e = external("echo HOLO_PROGRESS 0.5 half").run(&j).unwrap_err();
+    assert!(e.to_string().contains("without writing"), "{e:#}");
+    assert!(t.0.join("work/dataset/transforms.json").is_file());
+    assert!(t.0.join("work/dataset/init.ply").is_file());
+
+    let e = external("echo broken&& exit 3").run(&j).unwrap_err();
+    assert!(e.to_string().contains("broken"), "{e:#}");
+
+    j.cancel.store(true, Ordering::Relaxed);
+    assert!(external("echo x").run(&j).unwrap_err().to_string().contains("cancelled"));
+}
+
+#[test]
+fn shipped_backend_files_parse() {
+    load_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backends")).unwrap();
+}
+
+#[test]
+fn upload_names_cannot_escape() {
+    assert!(allowed_file("images/000001.jpg") && allowed_file("depth/a_1.bin"));
+    for n in ["../x", "images/../../x.jpg", "images/a/b.jpg", "images\\a.jpg", "images/.jpg", "C:/x.jpg", "images/a.exe"] {
+        assert!(!allowed_file(n), "{n}");
+    }
+}
+
+async fn call(r: &Router, method: &str, uri: &str, token: &str, range: Option<&str>, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json");
+    if let Some(v) = range {
+        req = req.header("range", v);
+    }
+    let res = r.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+    (res.status(), to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
+}
+
+#[tokio::test]
+async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
+    let t = Temp::new("server");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 6).unwrap();
+    let app = App::start(t.0.join("data"), "secret".into(), vec![Arc::new(Preview)]).unwrap();
+    let r = router(app);
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+
+    assert_eq!(call(&r, "GET", "/api/scans", "wrong!", None, vec![]).await.0, StatusCode::UNAUTHORIZED);
+
+    let session = std::fs::read(rec.join("session.json")).unwrap();
+    let (st, body) = call(&r, "POST", "/api/recordings", "secret", None, session).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let id = json(&body)["id"].as_str().unwrap().to_string();
+
+    let evil = format!("/api/recordings/{id}/files/images/..%2F..%2Fevil.jpg");
+    assert_eq!(call(&r, "PUT", &evil, "secret", None, vec![1]).await.0, StatusCode::BAD_REQUEST);
+    let start = format!("/api/recordings/{id}/job");
+    let req = br#"{"backend":"preview"}"#.to_vec();
+    assert_eq!(call(&r, "POST", &start, "secret", None, req.clone()).await.0, StatusCode::NOT_FOUND);
+
+    for dir in ["images", "depth"] {
+        for e in std::fs::read_dir(rec.join(dir)).unwrap() {
+            let e = e.unwrap();
+            let uri = format!("/api/recordings/{id}/files/{dir}/{}", e.file_name().to_string_lossy());
+            let st = call(&r, "PUT", &uri, "secret", None, std::fs::read(e.path()).unwrap()).await.0;
+            assert_eq!(st, StatusCode::NO_CONTENT);
+        }
+    }
+    let uri = format!("/api/recordings/{id}/files/frames.jsonl");
+    call(&r, "PUT", &uri, "secret", None, std::fs::read(rec.join("frames.jsonl")).unwrap()).await;
+    assert_eq!(call(&r, "POST", &start, "secret", None, req).await.0, StatusCode::ACCEPTED);
+
+    let mut state = String::new();
+    for _ in 0..600 {
+        let s = json(&call(&r, "GET", &start, "secret", None, vec![]).await.1);
+        state = s["state"].as_str().unwrap().into();
+        assert_ne!(state, "failed", "{s}");
+        if state == "done" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(state, "done");
+
+    let scans = json(&call(&r, "GET", "/api/scans", "secret", None, vec![]).await.1);
+    assert_eq!(scans[0]["id"], id.as_str());
+    let uri = format!("/api/scans/{id}");
+    let (st, all) = call(&r, "GET", &uri, "secret", None, vec![]).await;
+    assert_eq!(st, StatusCode::OK);
+    holo_format::read_splats(std::io::Cursor::new(&all)).unwrap();
+    let (st, part) = call(&r, "GET", &uri, "secret", Some("bytes=100-199"), vec![]).await;
+    assert_eq!(st, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part, all[100..200]);
+}

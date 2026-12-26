@@ -18,11 +18,13 @@ func check(ok: bool, what: String) -> void:
 
 func _run() -> void:
 	await depth_conversion()
+	dropped_files()
 	photo_choice()
 	blur()
 	stereo()
 	photo_index()
 	await coverage()
+	directions()
 	var args := OS.get_cmdline_user_args()
 	if args.size() == 1:
 		replay(args[0])
@@ -74,6 +76,14 @@ func depth_conversion() -> void:
 
 
 ## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.
+## What Windows hands over when a scan is dropped on the icon of the viewer.
+func dropped_files() -> void:
+	var main: GDScript = load("res://main.gd")
+	check(main.scan_among(["C:/My rooms/a room.holo"]) == "C:/My rooms/a room.holo", "a dropped scan is opened")
+	check(main.scan_among(["photo.jpg", "A.HOLO", "b.holo"]) == "A.HOLO", "the first scan of several files")
+	check(main.scan_among(["--shot", "-x.holo"]) == "" and main.scan_among([]) == "", "nothing without a scan")
+
+
 func photo_choice() -> void:
 	var taken: Array[Transform3D] = []
 	var shoot := func(t: Transform3D) -> void:
@@ -167,6 +177,52 @@ func coverage() -> void:
 	await look_at_wall(c, 1, [at.call(0.0), at.call(0.05)])
 	check(hands > 5 and near.call() == 0, "a hand leaves no spots behind")
 	c.free()
+
+
+## Looks around at one place and leaves out a part, as happens in real recordings.
+func directions() -> void:
+	var d := Directions.new()
+	var reach := Vector2(0.7, 0.7)
+	var stand := Vector3(1.0, 1.6, -2.0)
+	var look := func(turn: float, tilt: float) -> Transform3D:
+		return Transform3D(Basis(Vector3.UP, deg_to_rad(turn)) * Basis(Vector3.RIGHT, deg_to_rad(tilt)), stand)
+	var ahead: Transform3D = look.call(0.0, 0.0)
+	var wait := func(head: Transform3D) -> void:
+		for i in 2 * Directions.TURNS * Directions.TILTS.size():
+			d.update(head)
+	check(d.missing() == 0.0, "directions: nothing is claimed before the first round")
+	d.add_photo(0, ahead, reach)
+	d.add_photo(0, look.call(180.0, 0.0), reach)
+	check(d._photos.size() == 1, "directions: left and right count as one photo")
+	wait.call(ahead)
+	check(d.missing() > 0.7 and not d.points_somewhere(), "directions: at the start nothing is shown")
+	var n := 1
+	for turn in range(0, 360, 20):
+		for tilt: int in [-30, 0, 30]:
+			if turn < 200 or turn > 300: # never to the right
+				d.add_photo(n, look.call(turn, tilt), reach)
+				n += 1
+	wait.call(ahead)
+	check(d.points_somewhere() and d.missing() > 0.05 and d.missing() < 0.3, "directions: a missing part is found (%.2f)" % d.missing())
+	var to: Vector3 = d._target - stand if d.points_somewhere() else Vector3.ZERO
+	check(to.normalized().x > 0.8, "directions: it is on the right (%s)" % to)
+	check(d._ring.visible and d._arrow.visible, "directions: ring and arrow are shown")
+	var arrow := ahead.affine_inverse() * d._arrow.transform
+	check(arrow.origin.x > 0.1 and arrow.basis.x.x > 0.9, "directions: the arrow is at the right edge and points right")
+	d.update(look.call(-90.0, 0.0))
+	check(d._ring.visible and not d._arrow.visible, "directions: no arrow when the ring is in view")
+	for tilt: int in [-30, 0, 30]:
+		for turn: int in [-60, -90, -120, -150]:
+			d.add_photo(n, look.call(turn, tilt), reach)
+			n += 1
+	wait.call(ahead)
+	check(not d.points_somewhere() and not d._ring.visible and d.missing() == 0.0, "directions: gone after looking there (%.2f)" % d.missing())
+	check(absf(Directions.side(ahead, stand + Vector3(-1, 0, 0))) > 3.0, "directions: left is left")
+	check(absf(Directions.side(ahead, stand + Vector3(0, 1, -1)) - PI / 2) < 0.01, "directions: up is up")
+	check(absf(Directions.side(ahead, stand + Vector3(0.1, 3, 1))) < 0.01, "directions: behind the back is always a side")
+	d.clear()
+	check(not d.points_somewhere() and d.missing() == 0.0, "directions: empty again for the next recording")
+	d.free()
 
 
 ## Real recordings show whether the display keeps up and fills at a sensible pace.
@@ -308,6 +364,8 @@ func photo_index() -> void:
 	check(FileAccess.file_exists("user://test/images/calm.jpg") and not FileAccess.file_exists("user://test/images/fast.jpg")
 			and not FileAccess.file_exists("user://test/images/lost.jpg"), "the others are deleted")
 	check(r._blurred > 0.0 and is_equal_approx(r._exposure, 0.012), "blur is reported")
+	depth_sensor()
+	light()
 	check(Recorder._number("images/000012_left.jpg") == 12 and Recorder._number("depth/000012.bin") == 12, "photo and depth map find each other")
 	check(lines[0].contains("\"t_ns\":%d}" % (zero + 208_000_000)), "time of the middle of the exposure")
 	check(r._taken[0].basis.get_rotation_quaternion().angle_to(moving(5, 0, 0.208).basis.get_rotation_quaternion()) < 1e-4, "pose of the same moment")
@@ -316,3 +374,75 @@ func photo_index() -> void:
 	check(first.exposure_ns == 12_000_000 and first.iso == 400 and first.skew_ns == 4_000_000 and first.distortion.size() == 5
 			and not second.has("exposure_ns") and not second.has("distortion"), "values of the photo, only if known")
 	r.free()
+
+
+## The headset refuses the first starts, or the sensor is on but sends nothing.
+class FakeSensor:
+	var refuses := 0 # starts that fail
+	var silent := 0 # starts without a depth map
+	var starts := 0
+	var on := false
+
+	func is_environment_depth_started() -> bool:
+		return on
+
+	func start_environment_depth() -> void:
+		starts += 1
+		on = starts > refuses
+
+	func stop_environment_depth() -> void:
+		on = false
+
+
+class FakeRecorder:
+	extends Recorder
+
+	func _read_depth(number: int, t: int) -> void:
+		_unpacking += 1
+		if _depth.starts > _depth.silent:
+			_depth_done("depth/%06d.bin" % number, t, Transform3D.IDENTITY, { "w": 1, "h": 1, "tan": [-1, 1, 1, -1] }, PackedByteArray([0, 0]))
+		else:
+			_depth_none()
+
+
+func depth_sensor() -> void:
+	for how: Array in [["at once", 0, 0, 0.0], ["after a refused start", 1, 0, 1.0], ["after two silent starts", 0, 2, 4.0], ["never", 0, 999, 99.0]]:
+		var r := FakeRecorder.new()
+		r.folder = "user://test"
+		r._index = FileAccess.open("user://test/depth.jsonl", FileAccess.WRITE)
+		r._depth = FakeSensor.new()
+		r._depth.refuses = how[1]
+		r._depth.silent = how[2]
+		r._depth.start_environment_depth()
+		check(not r.waits_for_depth(), "a recording begins with a photo")
+		r._ask_for_depth(0, 1)
+		check(r.waits_for_depth() == (how[3] > 0.0), "and waits for the first depth map")
+		var seconds := 0.0
+		while r.waits_for_depth():
+			r._check_depth(0.05, 1)
+			seconds += 0.05
+		if how[0] == "never":
+			check(r.lacks_depth() and r.depths == 0 and seconds < 10.0, "without an answer it goes on after %.1f s and says so" % seconds)
+			r._depth.silent = 0
+			while r.depths == 0 and seconds < 20.0:
+				r._check_depth(0.05, 1)
+				seconds += 0.05
+		check(r.depths == 1 and not r.lacks_depth() and r._depth_due < 0.0 and seconds <= how[3],
+				"depth %s: %d starts, %.1f s" % [how[0], r._depth.starts, seconds])
+		for i in 100:
+			r._check_depth(0.05, 1)
+		check(r.depths == 1 and r._depth.on, "nobody asks for more than one per photo")
+		r._index.close()
+		r.free()
+
+
+func light() -> void:
+	# ISO and milliseconds of recordings: daylight, evening with a ceiling lamp, evening with less than that.
+	for how: Array in [[300, 5.8, false], [1310, 5.8, false], [1750, 6.3, true], [2060, 9.1, true], [0, 10.0, false]]:
+		var r := Recorder.new()
+		for i in Recorder.LIGHT_PHOTOS - 1:
+			r._measure_light(how[0], how[1] / 1000.0)
+		check(r._light_hint == 0.0, "no hint before a few photos")
+		r._measure_light(how[0], how[1] / 1000.0)
+		check(r.is_dark() == how[2] and (r._light_hint > 0.0) == how[2], "ISO %d at %.1f ms is %s" % [how[0], how[1], "dark" if how[2] else "fine"])
+		r.free()

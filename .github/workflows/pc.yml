@@ -1,5 +1,5 @@
-# Tests the PC program and builds the Docker image. Pushes to main and version tags publish it as
-# ghcr.io/<owner>/holoflat.
+# Tests the PC program, builds the Docker image and the portable version for Windows. Pushes to main and version tags
+# publish the image as ghcr.io/<owner>/holoflat and the portable version under Releases.
 name: PC program
 
 on:
@@ -59,13 +59,13 @@ jobs:
           docker run --rm -v "$PWD/try:/data" holoflat:test process rec brush.holo --backend brush --steps 50 --max-splats 5000
           docker run --rm -v "$PWD/try:/data" holoflat:test info brush.holo
       - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -73,3 +73,75 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+  # Not for pull requests, because Windows costs twice the minutes. Started by hand on a branch, everything is only
+  # tried, nothing is published.
+  portable:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/portable/cargo"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/portable/*.zip
+            target/portable/template.exe
+          key: portable-${{ hashFiles('packaging/portable.ps1') }}
+      - name: Current Visual C++ runtime
+        run: |
+          Invoke-WebRequest https://aka.ms/vc14/vc_redist.x64.exe -OutFile vc_redist.exe
+          $p = Start-Process ./vc_redist.exe '/install', '/quiet', '/norestart' -Wait -PassThru
+          Remove-Item vc_redist.exe
+          if ($p.ExitCode -notin 0, 1638, 3010) { throw "failed ($($p.ExitCode))" } # 1638: a newer one is there
+      - name: Build
+        run: ./packaging/portable.ps1 -Version $env:VERSION
+      - name: Try it in another folder
+        run: |
+          $dir = "$env:RUNNER_TEMP/a folder"
+          New-Item -ItemType Directory $dir | Out-Null
+          tar -x -f (Get-Item dist/*.zip).FullName -C $dir
+          Set-Location (Get-ChildItem $dir)[0]
+          # Only what Windows itself brings may be in reach.
+          $env:PATH = "$env:SystemRoot/System32"
+          ./holoflat.exe demo try/rec --rough --frames 16
+          $log = ./holoflat.exe process try/rec try/room.holo 2>&1 | Out-String
+          $log
+          if ($LASTEXITCODE -ne 0) { throw 'computing failed' }
+          if ($log -notmatch 'Photos: \d+ of \d+ positions moved') { throw 'COLMAP did not run' }
+          ./tools/brush/brush_app.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Brush does not start' }
+          ./holoflat.exe info try/room.holo
+      - name: Keep it for a day
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: HoloFlat-${{ env.VERSION }}-windows-x64
+          path: dist/*
+          retention-days: 1
+          compression-level: 0
+      - name: Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false # there may be no release to delete
+          $files = (Get-Item dist/*).FullName
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            gh release create $env:GITHUB_REF_NAME $files --verify-tag --title "HoloFlat $env:GITHUB_REF_NAME" --generate-notes
+          } else {
+            # Always the newest state of main, in place of the one before.
+            gh release delete newest --cleanup-tag --yes 2>$null
+            gh release create newest $files --target $env:GITHUB_SHA --prerelease --title 'Newest build' --notes "Made from $env:GITHUB_SHA for Windows. The ZIP holds everything: unpack it and start holoflat.exe. HoloFlat-Viewer.exe only shows scans: drop a .holo file on it."
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'the release failed' }

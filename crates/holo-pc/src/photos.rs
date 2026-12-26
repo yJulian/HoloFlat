@@ -24,6 +24,18 @@ const MIN_MATCHES: i64 = 15;
 /// With fewer details a photo keeps the correction of its neighbours in time.
 const MIN_DETAILS: usize = 40;
 
+/// Share of the time after which the details are found, and after which they are compared.
+const DETAILS: f32 = 0.2;
+const MATCHES: f32 = 0.65;
+
+/// Finished share when COLMAP says "Processed file [12/240]" or "Processing block [3/18]". It names a block when it
+/// starts with it.
+fn started(line: &str) -> Option<f32> {
+    let (a, b) = line.split_once('[')?.1.split(']').next()?.split_once('/')?;
+    let (a, b) = (a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?);
+    (b > 0.0).then(|| ((a - 1.0) / b).clamp(0.0, 1.0))
+}
+
 pub struct Report {
     pub photos: usize,
     pub details: usize,
@@ -184,20 +196,19 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     std::fs::create_dir_all(&dir)?;
     let photos = std::path::absolute(&rec.dir)?;
     let database = dir.join("database.db");
-    let say = |text: &str| (job.progress)(0.0, text);
-    let run = |command: &str, text: &'static str, add: &dyn Fn(&mut Command)| -> Result<()> {
-        say(text);
+    // One number for all steps, because each of COLMAP's own starts at 0 again. `from` and `to` are the shares
+    // of the time that were measured with some hundred photos.
+    let run = |command: &str, (from, to): (f32, f32), add: &dyn Fn(&mut Command)| -> Result<()> {
+        let say = |job: &Job, p: f32| (job.progress)(0.0, &format!("Comparing the photos, {:.0}%", 100.0 * p));
+        say(job, from);
         let mut cmd = Command::new(colmap);
         cmd.arg(command).args(["--log_target", "stderr", "--log_color", "0"]);
         add(&mut cmd);
         crate::hide_console(&mut cmd);
-        let progress = job.progress.clone();
+        let shown = job.clone();
         run_tool(cmd, "COLMAP", job, move |line| {
-            // "Processed file [12/240]" or "Processing block [3/18]"
-            if let Some((a, b)) = line.split_once('[').and_then(|p| p.1.split(']').next()?.split_once('/')) {
-                if let (Ok(a), Ok(b)) = (a.trim().parse::<f32>(), b.trim().parse::<f32>()) {
-                    progress(0.0, &format!("{text}, {:.0}%", 100.0 * a / b.max(1.0)));
-                }
+            if let Some(p) = started(line) {
+                say(&shown, from + p * (to - from));
             }
             false
         })
@@ -221,7 +232,8 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
         let list = dir.join(format!("lens{i}.txt"));
         std::fs::write(&list, names.join("\n"))?;
         let k = l.k.map(|v| v.to_string()).join(",");
-        run("feature_extractor", "Looking for details in the photos", &|c| {
+        let share = |i: usize| DETAILS * i as f32 / lenses.len() as f32;
+        run("feature_extractor", (share(i), share(i + 1)), &|c| {
             c.arg("--database_path").arg(&database).arg("--image_path").arg(&photos).arg("--image_list_path").arg(&list);
             c.args(["--ImageReader.camera_model", "PINHOLE", "--ImageReader.single_camera", "1"]);
             c.args(["--ImageReader.camera_params", &k, "--FeatureExtraction.use_gpu", "0"]);
@@ -234,7 +246,7 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     }
     let list = dir.join("pairs.txt");
     std::fs::write(&list, text)?;
-    run("matches_importer", "Comparing the photos", &|c| {
+    run("matches_importer", (DETAILS, MATCHES), &|c| {
         c.arg("--database_path").arg(&database).arg("--match_list_path").arg(&list);
         c.args(["--match_type", "pairs", "--FeatureMatching.use_gpu", "0"]);
     })?;
@@ -263,7 +275,6 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     ensure!(!places.is_empty(), "the photos have nothing in common");
     anchor(&database, &places)?;
 
-    const TEXT: &str = "Correcting positions from the photos";
     let limits = |c: &mut Command, limit: f32| {
         let (px, angle) = (limit.to_string(), (limit / 4.0).max(1.0).to_string());
         for o in ["tri_merge_max_reproj_error", "tri_complete_max_reproj_error", "filter_max_reproj_error"] {
@@ -276,7 +287,8 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     };
     let mut last = dir.join("points");
     std::fs::create_dir_all(&last)?;
-    run("point_triangulator", TEXT, &|c| {
+    let share = |i: usize| MATCHES + (1.0 - MATCHES) * i as f32 / (ROUNDS.len() + 1) as f32;
+    run("point_triangulator", (share(0), share(1)), &|c| {
         c.arg("--database_path").arg(&database).arg("--image_path").arg(&photos);
         c.arg("--input_path").arg(&start).arg("--output_path").arg(&last);
         limits(c, START);
@@ -286,7 +298,7 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
         std::fs::create_dir_all(&moved)?;
         // The lens is measured at the factory, so it may only give way once the positions fit.
         let lens = if i + 1 == ROUNDS.len() { "1" } else { "0" };
-        run("pose_prior_mapper", TEXT, &|c| {
+        run("pose_prior_mapper", (share(i + 1), share(i + 2)), &|c| {
             c.arg("--database_path").arg(&database).arg("--image_path").arg(&photos);
             c.arg("--input_path").arg(&last).arg("--output_path").arg(&moved);
             c.args(["--Mapper.multiple_models", "0", "--Mapper.min_num_matches", &MIN_MATCHES.to_string()]);
@@ -299,7 +311,7 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     }
     let result = dir.join("result");
     std::fs::create_dir_all(&result)?;
-    run("model_converter", TEXT, &|c| {
+    run("model_converter", (1.0, 1.0), &|c| {
         c.arg("--input_path").arg(&last).arg("--output_path").arg(&result).args(["--output_type", "TXT"]);
     })?;
     let report = apply(rec, &read_model(&result)?, &lens_of)?;
@@ -396,6 +408,15 @@ pub fn difference(a: &[Pose], b: &[Pose]) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_progress_of_colmap() {
+        assert_eq!(started("I20261226 21:39:23.006612 51832 pairing.cc:938] Processing block [1/4]"), Some(0.0));
+        assert_eq!(started("Processed file [13/24]"), Some(0.5));
+        for line in ["in 7.947s", "Elapsed time: 0.458 [minutes]", "Processing block [1/4, 2/4]", "[0/0]", ""] {
+            assert_eq!(started(line), None, "{line}");
+        }
+    }
 
     /// What COLMAP returns lies somewhere else, is turned and has its own scale.
     #[test]

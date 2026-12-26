@@ -30,8 +30,19 @@ const WANTED_CELLS := 40
 const IDLE_HINT := 2.5 # seconds without a useful view before saying so
 const SIZE := 1728 # wished; the plugin takes 1280 where this is not safe to use
 const FREE_BYTES := 2 << 30
+# ISO times milliseconds of exposure, so twice as much means half the light. Lit by one ceiling lamp a living room
+# has about 11000. Everything gets noisy there, so another lamp is worth a hint.
+const DARK := 10_000.0
+const LIGHT_PHOTOS := 6 # tell after this many, as the first ones may show a dark corner
+const LIGHT_HINT := 8.0 # seconds
 const AROUND := 25_000_000 # nanoseconds before and after a photo in which its movement is measured
 const DEPTH_SIZE := 320 # as in depth_copy.gdshader
+# Right after the start of the app the headset often refuses the depth sensor (XR_ERROR_RUNTIME_FAILURE), and the
+# plugin only prints that. So it is started again: soon if it is off, later if it is on but sends nothing.
+const DEPTH_OFF := 0.5 # seconds
+const DEPTH_WAIT := 1.5
+const DEPTH_ASK := 0.25 # from one question for a missing depth map to the next
+const DEPTH_PATIENCE := 9.0 # a recording takes no photos while it waits for the first one, but not forever
 
 var folder := ""
 var images := 0
@@ -39,6 +50,7 @@ var depths := 0
 var running := false
 var paused := false # the cameras go on, but no photo is kept
 var coverage := Coverage.new() # shows where photos are missing
+var directions := Directions.new() # shows where nobody has looked at all
 var _camera: XRCamera3D
 var _plugin: Object
 var _depth: Object
@@ -49,6 +61,11 @@ var _counter := 0
 var _times := PackedInt64Array()
 var _poses: Array[Transform3D] = []
 var _depth_busy := false
+var _depth_due := -1.0 # seconds since a depth map was asked for and none came, -1 if none is missing
+var _depth_age := 0.0 # seconds since the sensor was started
+var _depth_asked := 0.0 # seconds since the last question
+var _depth_tries := 0 # starts of the sensor since the last depth map
+var _unpacking := 0 # depth maps on worker threads
 var _logged := false
 var _copy: SubViewport
 var _taken: Array[Transform3D] = [] # head poses of the photos so far
@@ -56,11 +73,15 @@ var _idle := 0.0
 var _fast := 0.0
 var _blurred := 0.0 # seconds left to show that a photo was thrown away
 var _exposure := USUAL_EXPOSURE # of the latest photo, in seconds
+var _darkness := 0.0 # sum over all photos that tell their ISO, see DARK
+var _measured := 0
+var _light_hint := 0.0 # seconds left to show it
 var _lens := Transform3D.IDENTITY # of the latest photo, relative to the head
 
 
 func _init() -> void:
 	add_child(coverage)
+	add_child(directions)
 
 
 func setup(camera: XRCamera3D) -> void:
@@ -103,11 +124,23 @@ func start() -> bool:
 	_fast = 0.0
 	_blurred = 0.0
 	_exposure = USUAL_EXPOSURE
+	_darkness = 0.0
+	_measured = 0
+	_light_hint = 0.0
 	coverage.clear()
 	coverage.visible = true
-	_depth.start_environment_depth()
+	directions.clear()
+	directions.visible = true
+	_depth_busy = false
+	_depth_due = -1.0
+	_depth_age = 0.0
+	_depth_tries = 0
+	_unpacking = 0
+	if not _depth.is_environment_depth_started():
+		_depth.start_environment_depth()
 	if _copy == null:
 		_make_copy()
+	print("HoloFlat recording: %.1f s after the app, depth started %s" % [Time.get_ticks_msec() / 1000.0, _depth.is_environment_depth_started()])
 	_plugin.startCameras(ProjectSettings.globalize_path(folder + "/images"), SIZE, SIZE)
 	running = true
 	paused = false
@@ -117,6 +150,7 @@ func start() -> bool:
 func pause(on: bool) -> void:
 	paused = on
 	coverage.visible = not on
+	directions.visible = not on
 	_idle = 0.0
 	_fast = 0.0
 
@@ -126,11 +160,15 @@ func stop() -> void:
 		return
 	running = false
 	coverage.visible = false
+	directions.visible = false
 	_plugin.stopCameras()
 	# Pictures and depth maps still on their way belong to the recording.
 	await get_tree().create_timer(0.5).timeout
-	_depth.stop_environment_depth()
+	if _depth.is_environment_depth_started():
+		_depth.stop_environment_depth()
 	_index.close()
+	print("HoloFlat recording: ends with %d photos, %d depth maps, %d%% finished, %d%% never looked at, darkness %d" % [
+			images, depths, int(coverage.share() * 100.0), int(directions.missing() * 100.0), int(_darkness / maxi(1, _measured))])
 
 
 func _process(delta: float) -> void:
@@ -145,32 +183,96 @@ func _process(delta: float) -> void:
 			_poses.remove_at(0)
 	if paused:
 		return
+	_check_depth(delta, now)
+	if waits_for_depth():
+		changed.emit(images, "One moment, the depth sensor is starting", true)
+		return
 	_next -= delta
 	var news := novelty(_camera.transform, _taken)
 	coverage.look(_camera.transform * _lens)
+	directions.update(_camera.transform)
 	var fresh := is_worth(news, coverage.wanted())
 	var steady := _is_steady(slack(news))
 	_idle = 0.0 if fresh else _idle + delta
 	_fast = _fast + delta if fresh and not steady else 0.0
 	_blurred -= delta
-	if _fast > 1.0 or _blurred > 0.0:
+	_light_hint -= delta
+	if lacks_depth():
+		changed.emit(images, "No depth data, so the dots are missing. Please record again.", false)
+	elif _fast > 1.0 or _blurred > 0.0:
 		changed.emit(images, "A little slower, or the photos will be blurred", false)
+	elif _light_hint > 0.0:
+		changed.emit(images, "It is quite dark. Turn on more light for a better scan.", false)
 	elif _idle > IDLE_HINT:
 		changed.emit(images, _idle_hint(), false)
+	elif directions.points_somewhere():
+		changed.emit(images, directions.hint(), true)
 	else:
 		changed.emit(images, "Keep walking slowly and look around", true)
 	if _next <= 0.0 and fresh and steady:
 		_next = INTERVAL
 		_plugin.captureNext(_counter)
-		if not _depth_busy and _depth.is_environment_depth_started():
-			_read_depth(_counter, now)
+		_ask_for_depth(_counter, now)
 		_counter += 1
+
+
+## Whether the photos so far had little light. Headsets that do not tell the ISO are never dark.
+func is_dark() -> bool:
+	return _measured > 0 and _darkness / _measured > DARK
+
+
+func _measure_light(iso: float, exposure: float) -> void:
+	if iso <= 0.0:
+		return
+	_darkness += iso * exposure * 1000.0
+	_measured += 1
+	if _measured == LIGHT_PHOTOS and is_dark():
+		_light_hint = LIGHT_HINT
+
+
+## Nothing would show what is still missing without depth, so the recording waits for the first map.
+func waits_for_depth() -> bool:
+	return depths == 0 and _depth_due >= 0.0 and _depth_due < DEPTH_PATIENCE
+
+
+## The sensor does not answer, however often it is started.
+func lacks_depth() -> bool:
+	return _depth_due >= DEPTH_PATIENCE
+
+
+func _ask_for_depth(number: int, now: int) -> void:
+	_depth_due = maxf(0.0, _depth_due)
+	_depth_asked = 0.0
+	if not _depth_busy and _depth.is_environment_depth_started():
+		_read_depth(number, now)
+
+
+func _check_depth(delta: float, now: int) -> void:
+	_depth_age += delta
+	_depth_asked += delta
+	if _depth_due >= 0.0:
+		_depth_due += delta
+	var on: bool = _depth.is_environment_depth_started()
+	if not on and _depth_age > DEPTH_OFF or on and _depth_due > DEPTH_WAIT and _depth_age > DEPTH_WAIT:
+		_depth_tries += 1
+		print("HoloFlat depth: attempt %d, sensor %s, none for %.1f s, %d on the way" % [
+				_depth_tries, "on" if on else "off", maxf(0.0, _depth_due), _unpacking])
+		if on:
+			_depth.stop_environment_depth()
+		_depth.start_environment_depth()
+		_depth_age = 0.0
+		_depth_busy = false
+		_unpacking = 0
+	elif _depth_due >= 0.0 and _depth_asked > DEPTH_ASK and _unpacking == 0:
+		_ask_for_depth(_counter - 1, now)
 
 
 ## What helps when nothing new comes into view.
 func _idle_hint() -> String:
 	if coverage.in_view() >= WANTED_CELLS:
 		return "Step aside and look at the spots from there"
+	if directions.points_somewhere():
+		return directions.hint()
 	if coverage.share() > 0.8:
 		return "Nearly everything is done. You can finish."
 	return "All done here. Turn to the red spots."
@@ -278,9 +380,12 @@ func _on_image(text: String) -> void:
 	if m.has("distortion"):
 		extra.distortion = m.distortion
 	images += 1
+	_measure_light(m.get("iso", 0.0), _exposure)
 	_taken.push_back(head)
 	_lens = lens
-	coverage.add_photo(_number(m.file), head * lens, Vector2(m.w / m.fx, m.h / m.fy) / 2.0)
+	var reach := Vector2(m.w / m.fx, m.h / m.fy) / 2.0
+	coverage.add_photo(_number(m.file), head * lens, reach)
+	directions.add_photo(_number(m.file), head * lens, reach)
 	_write("image", m.file, t, head * lens, extra)
 
 
@@ -332,7 +437,9 @@ func _read_depth(number: int, t: int) -> void:
 	var image := _copy.get_texture().get_image()
 	_depth_busy = false
 	if _index.is_open():
-		WorkerThreadPool.add_task(_unpack_depth.bind(image, number, t))
+		# With high priority, as there is only one thread for all tasks without it.
+		_unpacking += 1
+		WorkerThreadPool.add_task(_unpack_depth.bind(image, number, t), true)
 
 
 func _unpack_depth(image: Image, number: int, t: int) -> void:
@@ -359,6 +466,9 @@ func _convert_depth(image: Image, pv: Projection, inv: Projection, number: int, 
 	var pos := Vector3(eye.x, eye.y, eye.z) / eye.w
 	# The last row of the matrix is the distance along the viewing direction.
 	var forward := Vector3(pv.x.w, pv.y.w, pv.z.w).normalized()
+	if not pos.is_finite() or not forward.is_normalized():
+		_depth_none.call_deferred() # the sensor sends nothing yet, see _check_depth
+		return
 	var ray := func(x: float, y: float) -> Vector3:
 		var v := inv * Vector4(x, y, 0, 1)
 		var d := Vector3(v.x, v.y, v.z) / v.w - pos
@@ -392,8 +502,17 @@ func _convert_depth(image: Image, pv: Projection, inv: Projection, number: int, 
 	_depth_done.call_deferred(file, t, Transform3D(Basis(right, up, -forward), pos), { "w": w, "h": h, "tan": tan }, out)
 
 
+func _depth_none() -> void:
+	_unpacking = maxi(0, _unpacking - 1)
+
+
 func _depth_done(file: String, t: int, pose: Transform3D, extra: Dictionary, data: PackedByteArray) -> void:
+	_depth_none()
 	if _index.is_open():
+		if _depth_tries > 0:
+			print("HoloFlat depth: there after %d attempts, %.1f s late" % [_depth_tries, maxf(0.0, _depth_due)])
+		_depth_due = -1.0
+		_depth_tries = 0
 		depths += 1
 		_write("depth", file, t, pose, extra)
 		coverage.add_depth(_number(file), pose, extra.tan, Vector2i(extra.w, extra.h), data)

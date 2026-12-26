@@ -2,6 +2,7 @@
 
 use crate::backend;
 use crate::lan::{self, Lan};
+use crate::raw::{self, RecordingInfo};
 use crate::server::{self, App, JobState, JobView, Quality, ScanInfo, Snapshot, Upload};
 use crate::usb::Cable;
 use anyhow::Result;
@@ -12,6 +13,7 @@ use eframe::egui::{
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -85,7 +87,7 @@ pub fn run(opt: Options) -> Result<()> {
             let (target, data, bind) = (polled.clone(), opt.data.clone(), opt.bind);
             std::thread::spawn(move || poll(&target, &data, bind));
             let server = start(&runtime, &opt);
-            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, problem: Default::default() }))
+            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, tab: Tab::Scans, message: Default::default(), transfer: Default::default() }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("Cannot open the window: {e}"))
@@ -114,6 +116,7 @@ struct Polled {
     gpu: Option<Gpu>,
     lan: Lan,
     scans: Vec<ScanInfo>,
+    recordings: Vec<RecordingInfo>,
 }
 
 #[derive(Clone)]
@@ -126,6 +129,7 @@ struct Gpu {
 
 fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
     let mut changed = None;
+    let mut arrived = vec![];
     let mut n = 0u64;
     loop {
         let gpu = gpu();
@@ -141,6 +145,12 @@ fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
             changed = now;
             let scans = server::scans(data).unwrap_or_default();
             target.lock().unwrap().scans = scans;
+        }
+        let now = raw::complete(data);
+        if now != arrived {
+            arrived = now;
+            let recordings = raw::list(data);
+            target.lock().unwrap().recordings = recordings;
         }
         n += 1;
         std::thread::sleep(Duration::from_secs(1));
@@ -160,6 +170,20 @@ fn gpu() -> Option<Gpu> {
 
 // ---- window ----
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Scans,
+    Recordings,
+}
+
+/// Export or import that is running. Without a text the person is still choosing the file.
+#[derive(Clone, Default)]
+struct Transfer {
+    text: String,
+    part: f32,
+    cancel: Arc<AtomicBool>,
+}
+
 struct Window {
     opt: Options,
     runtime: tokio::runtime::Runtime,
@@ -168,8 +192,10 @@ struct Window {
     /// End of the failed job whose message was dismissed.
     hidden_error: Option<Instant>,
     ask_close: bool,
-    /// Why the viewer did not open.
-    problem: Arc<Mutex<Option<String>>>,
+    tab: Tab,
+    /// How the last thing went that was started below the tabs.
+    message: Arc<Mutex<Option<(Color32, String)>>>,
+    transfer: Arc<Mutex<Option<Transfer>>>,
 }
 
 impl eframe::App for Window {
@@ -196,7 +222,7 @@ impl eframe::App for Window {
                         if let Some(s) = &snap {
                             self.activity(ui, s);
                         }
-                        self.scans(ui, &polled.scans, if low { bottom - 130.0 } else { bottom });
+                        self.library(ui, &polled, snap.as_ref(), if low { bottom - 130.0 } else { bottom });
                         if let Some(s) = snap.as_ref().filter(|_| low) {
                             log(ui, s, bottom);
                         }
@@ -232,6 +258,14 @@ impl eframe::App for Window {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(t) = &*self.transfer.lock().unwrap() {
+            t.cancel.store(true, Ordering::Relaxed);
+        }
+        // It still removes what is only half there.
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end && self.transfer.lock().unwrap().as_ref().is_some_and(|t| !t.text.is_empty()) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if let Ok(app) = &self.server {
             app.stop();
         }
@@ -311,51 +345,180 @@ impl Window {
         });
     }
 
-    fn scans(&self, ui: &mut Ui, scans: &[ScanInfo], bottom: f32) {
-        let folder = server::scan_folder(&self.opt.data);
-        let open_folder = |ui: &mut Ui| {
-            if button(ui, "Open folder").clicked() {
-                let result = std::path::absolute(&folder).and_then(|f| Command::new("explorer").arg(f).spawn());
-                *self.problem.lock().unwrap() = result.err().map(|e| format!("Cannot open the folder: {e}"));
+    /// Finished scans, or the recordings they are made from.
+    fn library(&mut self, ui: &mut Ui, polled: &Polled, snap: Option<&Snapshot>, bottom: f32) {
+        let now = self.tab;
+        let transfer = self.transfer.lock().unwrap().clone();
+        let mut chosen = now;
+        let tabs = |ui: &mut Ui| {
+            for (tab, name) in [(Tab::Scans, "Finished scans"), (Tab::Recordings, "Recordings")] {
+                if tab_button(ui, name, tab == now).clicked() {
+                    chosen = tab;
+                }
+                ui.add_space(8.0);
             }
         };
-        card(ui, "Finished scans", open_folder, |ui| {
-            if let Some(p) = &*self.problem.lock().unwrap() {
-                ui.add(Label::new(RichText::new(p).color(ALERT)).wrap());
+        let corner = |ui: &mut Ui| match now {
+            Tab::Scans => {
+                if button(ui, "Open folder").clicked() {
+                    self.open_folder();
+                }
             }
-            if scans.is_empty() {
-                ui.label(RichText::new("None yet. Finished rooms appear here and in the headset.").color(WEAK));
+            Tab::Recordings => {
+                ui.add_enabled_ui(transfer.is_none(), |ui| {
+                    if !polled.recordings.is_empty() && button(ui, "Export all").clicked() {
+                        self.export(&polled.recordings);
+                    }
+                    if self.server.is_ok() && button(ui, "Import").clicked() {
+                        self.import();
+                    }
+                });
+            }
+        };
+        card_with(ui, tabs, corner, |ui| {
+            if let Some(t) = transfer.as_ref().filter(|t| !t.text.is_empty()) {
+                let stop = |ui: &mut Ui| button(ui, "Cancel").clicked().then(|| t.cancel.store(true, Ordering::Relaxed));
+                row(ui, stop, |ui| ui.add(Label::new(format!("{}{}", t.text, share(", ", t.part))).truncate()));
+                bar(ui, t.part);
+                ui.add_space(4.0);
+            } else if let Some((color, text)) = &*self.message.lock().unwrap() {
+                ui.add(Label::new(RichText::new(text).color(*color)).wrap());
             }
             ui.add_space(4.0);
-            fill(ui, bottom, 48.0, "scans", |ui| {
-                for (i, s) in scans.iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(4.0);
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                        ui.painter().rect_filled(r, 0.0, LINE);
-                        ui.add_space(4.0);
+            match now {
+                Tab::Scans => {
+                    if polled.scans.is_empty() {
+                        ui.label(RichText::new("None yet. Finished rooms appear here and in the headset.").color(WEAK));
                     }
-                    row(ui, |ui| if accent_button(ui, "View").clicked() { self.view(&s.id) }, |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(Label::new(strong(&s.title, 14.5)).truncate());
-                            let detail = format!("{}  ·  {}  ·  {} splats", date(s.created_unix), size(s.bytes), thousands(s.splat_count));
-                            ui.add(Label::new(RichText::new(detail).size(12.5).color(WEAK)).truncate());
-                        });
+                    lines(ui, bottom, "scans", &polled.scans, |ui, s| {
+                        let detail = format!("{}  ·  {}  ·  {} splats", date(s.created_unix), size(s.bytes), thousands(s.splat_count));
+                        row(ui, |ui| if accent_button(ui, "View").clicked() { self.view(&s.id) }, |ui| entry(ui, &s.title, &detail));
                     });
                 }
-            });
+                Tab::Recordings => {
+                    if polled.recordings.is_empty() {
+                        ui.label(RichText::new("None yet. Record a room with the headset, or import a .holoraw file from another PC.").color(WEAK));
+                    }
+                    lines(ui, bottom, "recordings", &polled.recordings, |ui, r| {
+                        let done = polled.scans.iter().any(|s| s.id == r.id);
+                        let state = snap.and_then(|s| s.jobs.iter().find(|j| j.id == r.id)).map(|j| j.status.state);
+                        let note = match state {
+                            Some(JobState::Running) => "computing",
+                            Some(JobState::Queued) => "waiting for its turn",
+                            _ if done => "computed",
+                            _ => "not computed yet",
+                        };
+                        let detail = format!("{} photos  ·  {}  ·  {note}", thousands(r.photos as u64), size(r.bytes));
+                        let buttons = |ui: &mut Ui| {
+                            ui.add_enabled_ui(snap.is_some() && !state.is_some_and(JobState::is_open), |ui| {
+                                let compute = if done { button(ui, "Compute again") } else { accent_button(ui, "Compute") };
+                                if compute.clicked() {
+                                    self.compute(&r.id);
+                                }
+                            });
+                            ui.add_enabled_ui(transfer.is_none(), |ui| {
+                                if button(ui, "Export").clicked() {
+                                    self.export(std::slice::from_ref(r));
+                                }
+                            });
+                        };
+                        row(ui, buttons, |ui| entry(ui, &r.title, &detail));
+                    });
+                }
+            }
+        });
+        if chosen != now {
+            self.tab = chosen;
+            *self.message.lock().unwrap() = None;
+        }
+    }
+
+    fn open_folder(&self) {
+        let folder = server::scan_folder(&self.opt.data);
+        let result = std::path::absolute(&folder).and_then(|f| Command::new("explorer").arg(f).spawn());
+        *self.message.lock().unwrap() = result.err().map(|e| (ALERT, format!("Cannot open the folder: {e}")));
+    }
+
+    fn compute(&self, id: &str) {
+        let Ok(app) = &self.server else { return };
+        let (app, id, message) = (app.clone(), id.to_string(), self.message.clone());
+        *message.lock().unwrap() = None;
+        std::thread::spawn(move || {
+            if let Err(e) = app.compute(&id) {
+                *message.lock().unwrap() = Some((ALERT, format!("Cannot compute the recording: {e:#}")));
+            }
+        });
+    }
+
+    /// Asks for a file with `choose`, then runs `work` with it. One at a time.
+    fn transfer(
+        &self,
+        text: String,
+        choose: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+        work: impl FnOnce(&Path, raw::Watch) -> Result<(Color32, String)> + Send + 'static,
+    ) {
+        let (slot, message) = (self.transfer.clone(), self.message.clone());
+        let mut now = slot.lock().unwrap();
+        if now.is_some() {
+            return;
+        }
+        let cancel = Arc::<AtomicBool>::default();
+        *now = Some(Transfer { cancel: cancel.clone(), ..Default::default() });
+        drop(now);
+        *message.lock().unwrap() = None;
+        let app = self.server.as_ref().ok().cloned();
+        std::thread::spawn(move || {
+            if let Some(file) = choose() {
+                let show = |part: f32| *slot.lock().unwrap() = Some(Transfer { text: text.clone(), part, cancel: cancel.clone() });
+                show(0.0);
+                let (color, said) = match work(&file, &raw::until(&cancel, show)) {
+                    Ok(said) => said,
+                    Err(_) if cancel.load(Ordering::Relaxed) => (WEAK, "Cancelled".into()),
+                    Err(e) => (ALERT, format!("{text} failed: {e:#}")),
+                };
+                if let Some(app) = app {
+                    app.note(&said);
+                }
+                *message.lock().unwrap() = Some((color, said));
+            }
+            *slot.lock().unwrap() = None;
+        });
+    }
+
+    fn export(&self, list: &[RecordingInfo]) {
+        let ids: Vec<String> = list.iter().map(|r| r.id.clone()).collect();
+        let name = match list {
+            [one] => file_name(&one.title),
+            _ => format!("HoloFlat {}", chrono::Local::now().format("%Y-%m-%d")),
+        };
+        let data = self.opt.data.clone();
+        let choose = move || {
+            let dialog = file_dialog().set_title("Export recordings").set_file_name(format!("{name}.{}", raw::EXTENSION));
+            dialog.save_file().map(|f| if f.extension().is_some() { f } else { f.with_extension(raw::EXTENSION) })
+        };
+        self.transfer(format!("Exporting {}", raw::count(ids.len())), choose, move |file, watch| {
+            let bytes = raw::export(&data, &ids, file, watch)?;
+            Ok((ACCENT, format!("{} exported to {} ({})", raw::count(ids.len()), file.display(), size(bytes))))
+        });
+    }
+
+    fn import(&self) {
+        let data = self.opt.data.clone();
+        let choose = || file_dialog().set_title("Import recordings").pick_file();
+        self.transfer("Importing recordings".into(), choose, move |file, watch| {
+            let result = raw::import(&data, file, watch)?;
+            Ok((if result.broken.is_empty() { ACCENT } else { ALERT }, result.to_string()))
         });
     }
 
     fn view(&self, id: &str) {
         let file = server::scan_folder(&self.opt.data).join(format!("{id}.holo"));
         let (data, viewer, godot) = (self.opt.data.clone(), self.opt.viewer.clone(), self.opt.godot.clone());
-        let problem = self.problem.clone();
-        *problem.lock().unwrap() = None;
+        let message = self.message.clone();
+        *message.lock().unwrap() = None;
         std::thread::spawn(move || {
             if let Err(e) = crate::view(Some(&file), &data, &viewer, &godot) {
-                *problem.lock().unwrap() = Some(format!("Cannot show the scan: {e:#}"));
+                *message.lock().unwrap() = Some((ALERT, format!("Cannot show the scan: {e:#}")));
             }
         });
     }
@@ -391,6 +554,17 @@ impl Window {
             }
         });
     }
+}
+
+fn file_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("HoloFlat recordings", &[raw::EXTENSION, "zip"])
+}
+
+/// A title without the characters that file names must not have.
+fn file_name(title: &str) -> String {
+    let name: String = title.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '-' }).collect();
+    let name = name.trim_matches([' ', '-']);
+    if name.is_empty() { "Recording".into() } else { name.chars().take(80).collect() }
 }
 
 fn upload(s: &Snapshot) -> Option<&Upload> {
@@ -592,12 +766,49 @@ fn column(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
 }
 
 fn card(ui: &mut Ui, title: &str, corner: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui)) {
+    card_with(ui, |ui| drop(ui.label(strong(title, 13.0).color(WEAK))), corner, add);
+}
+
+fn card_with(ui: &mut Ui, title: impl FnOnce(&mut Ui), corner: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui)) {
     Frame::new().fill(CARD).corner_radius(14).inner_margin(16.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
-        row(ui, corner, |ui| ui.label(strong(title, 13.0).color(WEAK)));
+        row(ui, corner, title);
         ui.add_space(3.0);
         add(ui);
+    });
+}
+
+fn tab_button(ui: &mut Ui, name: &str, active: bool) -> egui::Response {
+    let text = strong(name, 13.0).color(if active { TEXT } else { WEAK });
+    let r = ui.add(Label::new(text).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if active {
+        let line = Rect::from_min_size(pos2(r.rect.left(), r.rect.bottom() + 3.0), vec2(r.rect.width(), 2.0));
+        ui.painter().rect_filled(line, 1.0, ACCENT);
+    }
+    r
+}
+
+/// Entries of a list with a line between them.
+fn lines<T>(ui: &mut Ui, bottom: f32, id: &str, list: &[T], add: impl Fn(&mut Ui, &T)) {
+    fill(ui, bottom, 48.0, id, |ui| {
+        for (i, item) in list.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(4.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, LINE);
+                ui.add_space(4.0);
+            }
+            add(ui, item);
+        }
+    });
+}
+
+fn entry(ui: &mut Ui, title: &str, detail: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add(Label::new(strong(title, 14.5)).truncate());
+        ui.add(Label::new(RichText::new(detail).size(12.5).color(WEAK)).truncate());
     });
 }
 
@@ -804,18 +1015,16 @@ mod tests {
 
     #[test]
     fn cancel_button_stops_the_job() {
-        use tower::ServiceExt;
         let data = std::env::temp_dir().join(format!("holoflat-ui-{}", std::process::id()));
         let id = "0123456789abcdef";
         crate::demo::write(&data.join("recordings").join(id), 2).unwrap();
         let app = App::start(data.clone(), "secret".into(), vec![Arc::new(Endless)]).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let start = axum::http::Request::post(format!("/api/recordings/{id}/job"))
-            .header("authorization", "Bearer secret")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(r#"{"backend":"endless"}"#))
-            .unwrap();
-        assert!(runtime.block_on(server::router(app.clone()).oneshot(start)).unwrap().status().is_success());
+        // As the button beside a recording does it.
+        app.compute(id).unwrap();
+        assert!(app.compute(id).unwrap_err().to_string().contains("already"));
+        assert!(app.compute("fedcba9876543210").is_err());
+        assert_eq!(app.snapshot().jobs[0].status.backend, "endless", "better than the preview");
         while app.snapshot().jobs[0].status.state == JobState::Queued {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -837,7 +1046,9 @@ mod tests {
             polled: Default::default(),
             hidden_error: None,
             ask_close: false,
-            problem: Default::default(),
+            tab: Tab::Scans,
+            message: Default::default(),
+            transfer: Default::default(),
         };
         let ctx = egui::Context::default();
         style(&ctx);
@@ -878,5 +1089,8 @@ mod tests {
         assert_eq!(about(Duration::from_secs(3)), "about 5 s left");
         assert_eq!(about(Duration::from_secs(80)), "about 1 min left");
         assert_eq!(short("Café and bar", 5), "Café…");
+        assert_eq!(file_name("Room 2026-12-26 21-14-00"), "Room 2026-12-26 21-14-00");
+        assert_eq!(file_name("Küche: oben/unten?"), "Küche- oben-unten");
+        assert_eq!(file_name("../.."), "Recording");
     }
 }

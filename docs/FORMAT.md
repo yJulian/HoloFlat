@@ -60,6 +60,15 @@ in the examples can be chosen freely.
 `LENS_DISTORTION`), if the headset reports them. The PC does not need them; they help to track down
 blurred or shifted pictures.
 
+## `.holoraw`
+
+A ZIP with one or more recordings, to compute them on another PC. Each lies in a folder named after its id (16
+hexadecimal digits), exactly as described above: `<id>/session.json`, `<id>/images/...`, `<id>/depth/...`,
+`<id>/frames.jsonl`. HoloFlat stores without compression, but reads compressed entries as well. The time of the entries
+is when the recording arrived, in UTC.
+
+Folders around the ids and all other entries are ignored. A recording whose id already exists is not touched.
+
 ## Interface of the PC program
 
 HTTP on port 47110. Every request except `/api/pair` needs `Authorization: Bearer <key>`. The PC answers

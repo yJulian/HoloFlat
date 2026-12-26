@@ -11,6 +11,19 @@ them into Gaussian splats, and the headset or a desktop window shows the result 
 > through Vulkan and has been tried on NVIDIA and on integrated Intel graphics, which take longer. File format and
 > interface may still change.
 
+## Portable version for Windows
+
+Under [Releases](https://github.com/yJulian/HoloFlat/releases) there is a ZIP with everything the PC needs: the program,
+Brush, COLMAP and the viewer. Unpack it and double-click `holoflat.exe`. Nothing is installed, and recordings and scans
+stay in the folder `data` beside it. GitHub builds it for every change on `main` ("Newest build") and for version tags.
+
+`HoloFlat-Viewer.exe` is a single file that only shows scans, for example on another PC. Drop a `.holo` file on it or into
+its window. Scans that lie beside it are listed. Your scans are in `data/scans`.
+
+`pwsh packaging/portable.ps1` builds both on your own computer, in `dist`.
+
+The rest of this page is for building everything yourself.
+
 ## Requirements
 
 - [Rust](https://rustup.rs), a current stable version, for the PC program
@@ -30,6 +43,7 @@ them into Gaussian splats, and the headset or a desktop window shows the result 
 | `crates/holo-pc` | PC program `holoflat`: server, backends, commands |
 | `backends` | Descriptions of external compute backends |
 | `viewer` | Godot project: viewer for the PC, Quest app with recording and menu |
+| `packaging` | Script for the portable version |
 | `quest-plugin` | Android library for the cameras and the file picker of the Quest |
 | `docs/FORMAT.md` | File format, recording format and HTTP interface |
 
@@ -57,8 +71,20 @@ Before each computation the PC repairs the recording. Depth maps and, with COLMA
 the drift of the headset tracking, and differences in brightness between the photos are evened out. A
 correction that fails or does not help is left out. The activity list says what was done.
 
+After 70% of the steps the PC removes splats that float in the air, which means that the depth sensor looked right
+through them. The remaining steps fill the gaps.
+
 The window offers three qualities for new scans. Scans with more than 200,000 splats also contain a
 version for the headset, which cannot draw more smoothly.
+
+### Compute on another PC
+
+The list "Recordings" in the window shows everything that has arrived completely. "Export all", or "Export" beside a
+single one, writes a `.holoraw` file, a plain ZIP with all photos and depth maps. On the other PC, "Import" adds them
+to its list and "Compute" starts there without a headset. Recordings that are already there are left alone.
+
+The finished scan is `data/scans/<id>.holo`. Copied into the same folder of the first PC, it appears in its list and in
+the headset. A `.holoraw` file contains photos of your home, so be careful whom you give it to.
 
 Everything is stored under `data`. The connection is not encrypted, so run the server only in your own
 home network.
@@ -75,6 +101,8 @@ cargo build --release --no-default-features
 - `holoflat serve` receives recordings from the headset and prints the address, the pairing code and what it
   is doing. `--quality fast|good|best` sets the time for a computation.
 - `holoflat process <recording> <scan.holo> --backend brush` computes a single recording.
+- `holoflat export-raw <file.holoraw>` packs all recordings, or those whose ids follow. `holoflat import-raw <file.holoraw>`
+  adds them on another PC and prints their folders.
 - `holoflat backends` tells whether Brush is found and usable, `holoflat --help` lists the rest.
 
 ### Docker
@@ -110,7 +138,8 @@ opens by itself for recording and for looking at a scan, and the window comes ba
 
 While recording, dots on the real surfaces show what is missing: red was photographed only once, yellow
 needs a look from another side, and finished parts have no dots any more. Every spot needs photos from
-several places; turning on the spot is not enough.
+several places; turning on the spot is not enough. A ring marks the largest part of the room that nobody has looked at
+yet, and an arrow points there while it is out of view. Finishing early or recording in poor light gives a notice.
 
 Photos of a recording appear in 3D, each eye sees the one of its own camera. In the 2D window this needs Horizon OS
 with SDK 207 or later; on older systems "View in 3D" opens the photo in the room.

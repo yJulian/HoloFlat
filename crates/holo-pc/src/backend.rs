@@ -28,7 +28,7 @@ pub struct Job {
     pub work_dir: PathBuf,
     pub max_splats: u32,
     pub steps: u32,
-    /// Even out positions and colours first. Only comparisons leave this out.
+    /// Even out positions and colours first and remove what floats in the air. Only comparisons leave this out.
     pub correct: bool,
     /// Every n-th photo is kept out of the computation to measure the result with; 0 for none.
     pub holdout: usize,
@@ -52,6 +52,10 @@ pub trait Backend: Send + Sync {
     fn compute(&self) -> &str;
     /// Err explains what is missing on this PC.
     fn probe(&self) -> Result<()>;
+    /// Whether `start` makes a difference.
+    fn continues(&self) -> bool {
+        true
+    }
     /// Produces a splat PLY in the coordinate system of the recording. `start` is a result to continue
     /// from; without it the depth maps are the start.
     fn run(&self, rec: &Recording, job: &Job, start: Option<&[Splat]>) -> Result<PathBuf>;
@@ -72,6 +76,9 @@ impl Backend for Preview {
     }
     fn probe(&self) -> Result<()> {
         Ok(())
+    }
+    fn continues(&self) -> bool {
+        false
     }
     fn run(&self, rec: &Recording, job: &Job, _: Option<&[Splat]>) -> Result<PathBuf> {
         let splats = fuse(rec, job)?;

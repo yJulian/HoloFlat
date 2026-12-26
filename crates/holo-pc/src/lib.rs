@@ -1,10 +1,12 @@
 pub mod align;
 pub mod backend;
+pub mod clean;
 pub mod colors;
 pub mod demo;
 pub mod lan;
 pub mod photos;
 pub mod prepare;
+pub mod raw;
 pub mod recording;
 pub mod score;
 pub mod server;
@@ -54,6 +56,9 @@ const HEADSET_SPLATS: u32 = 200_000;
 /// Steps for growing from there to the whole scan, as a share of the steps before.
 const GROW_STEPS: f32 = 0.5;
 
+/// Steps after splats that float in the air were removed, as a share of all steps before growing.
+const REPAIR_STEPS: f32 = 0.3;
+
 /// Recording folder in, finished `.holo` out. The output appears only when it is complete.
 pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manifest> {
     let mut rec = Recording::load(&job.recording)?;
@@ -86,8 +91,26 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
         let progress = job.progress.clone();
         std::sync::Arc::new(move |p, text| progress(from + p * (to - from), text))
     };
-    let first = Job { max_splats: job.max_splats.min(HEADSET_SPLATS), progress: part(0.0, share), ..job.clone() };
+    let all = Job { max_splats: job.max_splats.min(HEADSET_SPLATS), ..job.clone() };
+    let repair = if job.correct && backend.continues() && !rec.depths.is_empty() {
+        (job.steps as f32 * REPAIR_STEPS) as u32
+    } else {
+        0
+    };
+    let middle = share * (1.0 - repair as f32 / job.steps.max(1) as f32);
+    let first = Job { steps: job.steps - repair, progress: part(0.0, middle), ..all.clone() };
     let mut splats = run(&first, None)?;
+    if repair > 0 {
+        let kept = clean::run(&rec, &splats)?;
+        (job.note)(&format!("Floating in the air: {} of {} splats removed", splats.len() - kept.len(), splats.len()));
+        match run(&Job { steps: repair, progress: part(middle, share), ..all }, Some(&kept)) {
+            Ok(s) => splats = s,
+            Err(e) => {
+                job.check()?;
+                (job.note)(&format!("The scan keeps what floats in the air: {e:#}"));
+            }
+        }
+    }
     measure(if more { "Headset version" } else { "Scan" }, &splats)?;
     let mut lite = vec![];
     if more {
@@ -145,11 +168,17 @@ pub fn import_ply(input: &Path, output: &Path, title: &str) -> Result<Manifest> 
 
 /// Command that shows a scan, or all finished ones to choose from, in the Godot viewer.
 pub fn viewer(file: Option<&Path>, data: &Path, viewer: &Path, godot: &Path) -> Result<std::process::Command> {
-    anyhow::ensure!(viewer.join("project.godot").is_file(), "no viewer in {}", viewer.display());
+    // The portable version brings the viewer as a program of its own.
+    let program = viewer.join("HoloFlat-Viewer.exe");
+    let project = viewer.join("project.godot").is_file();
+    anyhow::ensure!(project || program.is_file(), "no viewer in {}", viewer.display());
     let scans = std::path::absolute(server::scan_folder(data))?;
     std::fs::create_dir_all(&scans)?;
-    let mut cmd = std::process::Command::new(godot);
-    cmd.arg("--path").arg(viewer).arg("--").arg("--scans").arg(scans);
+    let mut cmd = std::process::Command::new(if project { godot.into() } else { std::path::absolute(program)? });
+    if project {
+        cmd.arg("--path").arg(viewer);
+    }
+    cmd.arg("--").arg("--scans").arg(scans);
     if let Some(f) = file {
         anyhow::ensure!(f.is_file(), "{} does not exist", f.display());
         cmd.arg(std::path::absolute(f)?);
@@ -178,5 +207,25 @@ mod tests {
         let known = if cfg!(windows) { "some/folder/cmd" } else { "some/folder/sh" };
         assert!(find_program(known).is_some(), "by its name in the path");
         assert!(find_program("no-such-program").is_none());
+    }
+
+    #[test]
+    fn shows_scans_with_the_project_or_the_finished_viewer() {
+        let t = std::env::temp_dir().join(format!("holoflat-viewer-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let start = || viewer(None, &t.join("data"), &t, Path::new("my-godot"));
+        assert!(start().unwrap_err().to_string().contains("no viewer"));
+        let args = |c: std::process::Command| c.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>();
+        std::fs::write(t.join("HoloFlat-Viewer.exe"), "").unwrap();
+        let finished = start().unwrap();
+        assert!(Path::new(finished.get_program()).is_absolute() && finished.get_program() != "my-godot");
+        let finished = args(finished);
+        std::fs::write(t.join("project.godot"), "").unwrap();
+        let project = start().unwrap();
+        assert_eq!(project.get_program(), "my-godot");
+        let project = args(project);
+        std::fs::remove_dir_all(&t).unwrap();
+        assert_eq!((project[0].as_str(), finished[0].as_str()), ("--path", "--"));
+        assert_eq!(finished[..], project[2..]);
     }
 }

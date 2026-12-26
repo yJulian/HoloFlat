@@ -22,6 +22,10 @@ var _found := false
 
 
 func _ready() -> void:
+	read_settings()
+
+
+func read_settings() -> void:
 	var c := ConfigFile.new()
 	if c.load(SETTINGS) == OK:
 		_lan = c.get_value("pc", "url", "")
@@ -104,7 +108,7 @@ func discover() -> bool:
 	udp.set_broadcast_enabled(true)
 	udp.bind(0)
 	for attempt in 3:
-		udp.set_dest_address("255.255.255.255", PORT)
+		udp.set_dest_address("255.255.255.255", port)
 		udp.put_packet("HOLOFLAT_DISCOVER".to_ascii_buffer())
 		for wait in 10:
 			await get_tree().create_timer(0.1).timeout
@@ -150,7 +154,8 @@ func _send(method: HTTPClient.Method, path: String, data: PackedByteArray, targe
 	add_child(http)
 	var headers := PackedStringArray(["Authorization: Bearer " + key, "Content-Type: application/json"])
 	var r := [HTTPRequest.RESULT_CANT_CONNECT, 0, [], PackedByteArray()]
-	if http.request_raw((url if base == "" else base) + path, headers, method, data) == OK:
+	var address := url if base == "" else base # still empty until the PC is found
+	if address != "" and http.request_raw(address + path, headers, method, data) == OK:
 		r = await http.request_completed
 	http.queue_free()
 	status = r[1] if r[0] == HTTPRequest.RESULT_SUCCESS else 0

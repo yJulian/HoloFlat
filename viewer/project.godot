@@ -34,3 +34,5 @@ openxr/extensions/meta/passthrough=true
 openxr/extensions/meta/boundary_visibility=true
 openxr/extensions/meta/environment_depth=true
 shaders/enabled=true
+hybrid_app/enabled=true
+hybrid_app/launch_mode=1

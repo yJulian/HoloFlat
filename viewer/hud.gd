@@ -3,14 +3,14 @@ extends Node3D
 ## Small strip at the lower edge of the view while recording. It follows the head softly, so it
 ## never blocks the way and never sticks to the eye.
 
-const PIXELS := Vector2i(760, 200)
-const WIDTH := 0.5
+const PIXELS := Vector2i(860, 220)
+const WIDTH := 0.54
 
 var _view := SubViewport.new()
-var _count := QuestUi.label("0", 60)
-var _hint := QuestUi.label("", 29)
-var _pc := QuestUi.label("", 22, QuestUi.MUTED)
-var _stripe := Panel.new()
+var _ring := Ring.new()
+var _share := QuestUi.label("0%", 34, QuestUi.TEXT, 650)
+var _hint := QuestUi.label("", 29, QuestUi.TEXT, 600)
+var _pc := QuestUi.label("", 21, QuestUi.MUTED)
 
 
 func _init() -> void:
@@ -29,35 +29,29 @@ func _init() -> void:
 
 	var panel := PanelContainer.new()
 	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	panel.add_theme_stylebox_override("panel", QuestUi.box(QuestUi.BACKGROUND, 36, 26))
+	var back := QuestUi.box(QuestUi.BACKGROUND, 110, 26, QuestUi.LINE)
+	back.content_margin_right = 56
+	panel.add_theme_stylebox_override("panel", back)
 	_view.add_child(panel)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 26)
-	panel.add_child(row)
-	_stripe.custom_minimum_size.x = 12
-	row.add_child(_stripe)
-	var photos := VBoxContainer.new()
-	photos.alignment = BoxContainer.ALIGNMENT_CENTER
-	photos.add_theme_constant_override("separation", -8)
-	photos.custom_minimum_size.x = 130
-	photos.add_child(_count)
-	photos.add_child(QuestUi.label("photos", 24, QuestUi.MUTED))
-	row.add_child(photos)
-	var words := VBoxContainer.new()
+	_ring.custom_minimum_size = Vector2(168, 168)
+	_share.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_share.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_share.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_ring.add_child(_share)
+	var words := QuestUi._column(8, [_hint, _pc, QuestUi.label("Press Y or B to finish", 21, QuestUi.MUTED)])
 	words.alignment = BoxContainer.ALIGNMENT_CENTER
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	words.add_child(_hint)
-	words.add_child(QuestUi.label("Y or B ends the recording", 22, QuestUi.MUTED))
-	words.add_child(_pc)
-	row.add_child(words)
+	panel.add_child(QuestUi._row(30, [_ring, words]))
 
 
-func show_state(photos: int, hint: String, color: Color, pc: String, pc_ok: bool) -> void:
-	_count.text = str(photos)
+## `share` is how much of what was seen is finished.
+func show_state(photos: int, share: float, hint: String, good: bool, pc: String, pc_ok: bool) -> void:
+	_share.text = "%d%%" % int(share * 100.0)
+	_ring.show_share(share, QuestUi.ACCENT if good else QuestUi.WARN)
 	_hint.text = hint
-	_pc.text = "Transfer: " + pc
+	_hint.add_theme_color_override("font_color", QuestUi.TEXT if good else QuestUi.WARN)
+	_pc.text = "%d photos  ·  PC: %s" % [photos, pc]
 	_pc.add_theme_color_override("font_color", QuestUi.MUTED if pc_ok else QuestUi.WARN)
-	_stripe.add_theme_stylebox_override("panel", QuestUi.box(color, 6))
 
 
 func follow(head: Transform3D, delta: float) -> void:
@@ -66,3 +60,26 @@ func follow(head: Transform3D, delta: float) -> void:
 	target.basis = Basis.looking_at(away)
 	global_transform = global_transform.interpolate_with(target, 1.0 - exp(-5.0 * delta)) if visible else target
 	visible = true
+
+
+class Ring:
+	extends Control
+
+	var _part := 0.0
+	var _color := Color.WHITE
+
+	func show_share(part: float, color: Color) -> void:
+		if absf(part - _part) > 0.002 or color != _color:
+			_part = part
+			_color = color
+			queue_redraw()
+
+	func _draw() -> void:
+		var r := size.x / 2.0 - 9.0
+		draw_arc(size / 2.0, r, 0.0, TAU, 72, Color(1, 1, 1, 0.09), 13.0, true)
+		if _part > 0.005:
+			var from := -PI / 2.0
+			var to := from + TAU * _part
+			draw_arc(size / 2.0, r, from, to, maxi(3, int(72 * _part)), _color, 13.0, true)
+			for a: float in [from, to]:
+				draw_circle(size / 2.0 + Vector2.from_angle(a) * r, 6.5, _color, true, -1.0, true)

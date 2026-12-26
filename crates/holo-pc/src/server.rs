@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{body::Bytes, Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,51 @@ use tower_http::services::ServeFile;
 
 pub const DEFAULT_PORT: u16 = 47110;
 const MAX_UPLOAD: usize = 32 << 20;
+
+/// How much time a computation may take, chosen in the window or with `serve --quality`. A request can still ask for exact numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Fast,
+    #[default]
+    Good,
+    Best,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Fast, Quality::Good, Quality::Best];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Fast => "Fast",
+            Quality::Good => "Good",
+            Quality::Best => "Best",
+        }
+    }
+
+    pub fn max_splats(self) -> u32 {
+        match self {
+            Quality::Fast => 200_000,
+            Quality::Good => 400_000,
+            Quality::Best => 1_000_000,
+        }
+    }
+
+    pub fn steps(self) -> u32 {
+        match self {
+            Quality::Fast => 7_000,
+            Quality::Good => 15_000,
+            Quality::Best => 30_000,
+        }
+    }
+}
+
+/// Choices that outlive the program, kept in the data folder.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default)]
+    quality: Quality,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -154,7 +200,9 @@ pub struct App {
     uploads: Mutex<HashMap<String, Upload>>,
     contact: Mutex<Option<Contact>>,
     cable: Mutex<Cable>,
+    settings: Mutex<Settings>,
     log: Mutex<VecDeque<(SystemTime, String)>>,
+    print: AtomicBool,
 }
 
 type Shared = Arc<App>;
@@ -213,6 +261,7 @@ impl App {
         std::fs::create_dir_all(data.join("recordings"))?;
         std::fs::create_dir_all(scan_folder(&data))?;
         let (queue, rx) = mpsc::channel::<Queued>();
+        let settings = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let app = Arc::new(App {
             data,
             token,
@@ -223,7 +272,9 @@ impl App {
             uploads: Mutex::default(),
             contact: Mutex::default(),
             cable: Mutex::default(),
+            settings: Mutex::new(settings.unwrap_or_default()),
             log: Mutex::default(),
+            print: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&app);
         std::thread::spawn(move || {
@@ -252,10 +303,33 @@ impl App {
         }
     }
 
-    /// Adds a line to the activity log of the window.
+    pub fn quality(&self) -> Quality {
+        self.settings.lock().unwrap().quality
+    }
+
+    /// Applies to every computation that is started from now on.
+    pub fn set_quality(&self, quality: Quality) {
+        let mut s = self.settings.lock().unwrap();
+        s.quality = quality;
+        let saved = serde_json::to_vec_pretty(&*s).map(|b| std::fs::write(self.data.join("settings.json"), b));
+        if !matches!(saved, Ok(Ok(()))) {
+            self.note("The quality could not be saved and applies until the program is closed");
+        }
+    }
+
+    /// Also prints the activity log from now on, for the server without a window.
+    pub fn print_notes(&self) {
+        self.print.store(true, Ordering::Relaxed);
+    }
+
+    /// Adds a line to the activity log.
     pub fn note(&self, text: impl Into<String>) {
+        let text = text.into();
+        if self.print.load(Ordering::Relaxed) {
+            let _ = writeln!(std::io::stdout(), "{text}"); // a closed output must not stop the server
+        }
         let mut log = self.log.lock().unwrap();
-        log.push_back((SystemTime::now(), text.into()));
+        log.push_back((SystemTime::now(), text));
         if log.len() > 100 {
             log.pop_front();
         }
@@ -387,6 +461,12 @@ impl App {
             work_dir: self.data.join("work").join(&q.id),
             max_splats: q.max_splats,
             steps: q.steps,
+            correct: true,
+            holdout: 0,
+            note: Arc::new({
+                let app = self.clone();
+                move |t| app.note(t)
+            }),
             progress: Arc::new(move |p, text| {
                 app.set(&id, |v| {
                     v.status.progress = p.clamp(0.0, 1.0);
@@ -579,18 +659,9 @@ async fn drop_recording(State(app): State<Shared>, UrlPath(id): UrlPath<String>)
 #[derive(Deserialize)]
 struct StartRequest {
     backend: String,
-    #[serde(default = "default_splats")]
-    max_splats: u32,
-    #[serde(default = "default_steps")]
-    steps: u32,
-}
-
-fn default_splats() -> u32 {
-    300_000
-}
-
-fn default_steps() -> u32 {
-    15_000
+    /// Without these the quality chosen in the window applies.
+    max_splats: Option<u32>,
+    steps: Option<u32>,
 }
 
 async fn start_job(
@@ -602,7 +673,9 @@ async fn start_job(
     if !app.recording(&id).join("frames.jsonl").is_file() {
         return Err(missing("the recording is unknown or not fully uploaded"));
     }
-    if !(1_000..=20_000_000).contains(&r.max_splats) || !(1..=200_000).contains(&r.steps) {
+    let quality = app.quality();
+    let (max_splats, steps) = (r.max_splats.unwrap_or(quality.max_splats()), r.steps.unwrap_or(quality.steps()));
+    if !(1_000..=20_000_000).contains(&max_splats) || !(1..=200_000).contains(&steps) {
         return Err(bad("max_splats or steps out of range"));
     }
     let backend = app.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
@@ -626,7 +699,7 @@ async fn start_job(
         jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
     }
     app.uploads.lock().unwrap().remove(&id);
-    app.queue.send(Queued { id, backend, max_splats: r.max_splats, steps: r.steps, cancel })?;
+    app.queue.send(Queued { id, backend, max_splats, steps, cancel })?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
@@ -729,7 +802,6 @@ pub async fn serve(
     let finder = app.clone();
     tokio::spawn(async move {
         if let Err(e) = discovery(&finder, addr).await {
-            eprintln!("Automatic discovery is not available: {e:#}");
             finder.note(format!("Automatic discovery is not available: {e:#}"));
         }
     });

@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Share of the steps in which splats are added. The rest is for refining them.
+const GROWTH: f32 = 0.6;
+
 /// Takes the finished share from 0 to 1 and what is being done.
 pub type Progress = Arc<dyn Fn(f32, &str) + Send + Sync>;
 
@@ -25,12 +28,18 @@ pub struct Job {
     pub work_dir: PathBuf,
     pub max_splats: u32,
     pub steps: u32,
+    /// Even out positions and colours first. Only comparisons leave this out.
+    pub correct: bool,
+    /// Every n-th photo is kept out of the computation to measure the result with; 0 for none.
+    pub holdout: usize,
     pub progress: Progress,
+    /// Takes results worth remembering, a line each.
+    pub note: Arc<dyn Fn(&str) + Send + Sync>,
     pub cancel: Arc<AtomicBool>,
 }
 
 impl Job {
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         ensure!(!self.cancel.load(Ordering::Relaxed), "cancelled");
         Ok(())
     }
@@ -43,8 +52,9 @@ pub trait Backend: Send + Sync {
     fn compute(&self) -> &str;
     /// Err explains what is missing on this PC.
     fn probe(&self) -> Result<()>;
-    /// Produces a splat PLY in the coordinate system of the recording.
-    fn run(&self, job: &Job) -> Result<PathBuf>;
+    /// Produces a splat PLY in the coordinate system of the recording. `start` is a result to continue
+    /// from; without it the depth maps are the start.
+    fn run(&self, rec: &Recording, job: &Job, start: Option<&[Splat]>) -> Result<PathBuf>;
 }
 
 /// Fuses depth maps and photos on the CPU. Quick and always available, but not photorealistic.
@@ -63,9 +73,9 @@ impl Backend for Preview {
     fn probe(&self) -> Result<()> {
         Ok(())
     }
-    fn run(&self, job: &Job) -> Result<PathBuf> {
-        let rec = Recording::load(&job.recording)?;
-        let splats = fuse(&rec, job)?;
+    fn run(&self, rec: &Recording, job: &Job, _: Option<&[Splat]>) -> Result<PathBuf> {
+        let splats = fuse(rec, job)?;
+        std::fs::create_dir_all(&job.work_dir)?;
         let out = job.work_dir.join("preview.ply");
         ply::write(BufWriter::new(File::create(&out)?), &splats)?;
         Ok(out)
@@ -135,7 +145,7 @@ fn fuse(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
                     let t = img.cy - img.fy * c.y / -c.z;
                     if u >= 0.0 && t >= 0.0 && (u as u32) < rgb.width() && (t as u32) < rgb.height() {
                         let px = rgb.get_pixel(u as u32, t as u32).0;
-                        v.color += Vec3::from(px.map(|b| b as f32 / 255.0));
+                        v.color += (Vec3::from(px.map(|b| b as f32 / 255.0)) * Vec3::from(img.gain)).min(Vec3::ONE);
                         v.colored += 1.0;
                     }
                 }
@@ -184,7 +194,7 @@ pub struct ProcessBackend {
     pub label: String,
     pub compute: String,
     pub program: String,
-    /// Placeholders: {dataset}, {out}, {max_splats}, {steps}.
+    /// Placeholders: {dataset}, {out}, {max_splats}, {steps}, {growth_steps}.
     pub args: Vec<String>,
     /// PLY the program leaves behind, relative to {out}.
     pub result: String,
@@ -205,6 +215,60 @@ fn step_after(line: &str, prefix: &str) -> Option<u32> {
     rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
+/// Runs a program to its end or until the job is cancelled. `take` sees every line and returns false
+/// for those that belong into the message if the program fails.
+pub fn run_tool(
+    mut cmd: Command,
+    name: &str,
+    job: &Job,
+    take: impl Fn(&str) -> bool + Clone + Send + 'static,
+) -> Result<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().with_context(|| format!("cannot start {}", cmd.get_program().to_string_lossy()))?;
+    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (o, e) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let readers: [Box<dyn BufRead + Send>; 2] = [Box::new(BufReader::new(o)), Box::new(BufReader::new(e))];
+    let threads = readers.map(|mut r| {
+        let (tail, take) = (tail.clone(), take.clone());
+        std::thread::spawn(move || {
+            let mut raw = Vec::new();
+            while matches!(r.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+                let line = String::from_utf8_lossy(&raw).trim().to_string();
+                raw.clear();
+                if !take(&line) && !line.is_empty() {
+                    let mut t = tail.lock().unwrap();
+                    t.push(line);
+                    if t.len() > 20 {
+                        t.remove(0);
+                    }
+                }
+            }
+        })
+    });
+    let status = loop {
+        if job.cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("cancelled");
+        }
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for t in threads {
+        let _ = t.join();
+    }
+    ensure!(status.success(), "{name} failed ({status}):\n{}", tail.lock().unwrap().join("\n"));
+    Ok(())
+}
+
+impl ProcessBackend {
+    fn path(&self) -> PathBuf {
+        crate::find_program(&self.program).unwrap_or_else(|| self.program.clone().into())
+    }
+}
+
 impl Backend for ProcessBackend {
     fn id(&self) -> &str {
         &self.id
@@ -216,7 +280,7 @@ impl Backend for ProcessBackend {
         &self.compute
     }
     fn probe(&self) -> Result<()> {
-        let status = Command::new(&self.program)
+        let status = Command::new(self.path())
             .args(&self.probe_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -226,8 +290,7 @@ impl Backend for ProcessBackend {
         ensure!(status.success(), "{} reports an error ({status})", self.program);
         Ok(())
     }
-    fn run(&self, job: &Job) -> Result<PathBuf> {
-        let rec = Recording::load(&job.recording)?;
+    fn run(&self, rec: &Recording, job: &Job, start: Option<&[Splat]>) -> Result<PathBuf> {
         let dataset = std::path::absolute(job.work_dir.join("dataset"))?;
         let out = std::path::absolute(job.work_dir.join("out"))?;
         if out.exists() {
@@ -236,10 +299,12 @@ impl Backend for ProcessBackend {
         std::fs::create_dir_all(&out)?;
         rec.write_dataset(&dataset)?;
         // Measured depth is a far better start than random points, above all on bare walls.
-        if !rec.depths.is_empty() {
+        if let Some(s) = start {
+            ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), s)?;
+        } else if !rec.depths.is_empty() {
             // Unusable depth costs quality, not the scan.
             let quiet = Job { max_splats: job.max_splats / 2, progress: Arc::new(|_, _| {}), ..job.clone() };
-            if let Ok(init) = fuse(&rec, &quiet) {
+            if let Ok(init) = fuse(rec, &quiet) {
                 ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), &init)?;
             }
             job.check()?;
@@ -249,63 +314,48 @@ impl Backend for ProcessBackend {
                 .replace("{out}", &out.to_string_lossy())
                 .replace("{max_splats}", &job.max_splats.to_string())
                 .replace("{steps}", &job.steps.to_string())
+                .replace("{growth_steps}", &(job.steps as f32 * GROWTH).round().to_string())
         });
         (job.progress)(0.0, "Computing");
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .envs(&self.env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("cannot start {}", self.program))?;
-
-        let tail = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (o, e) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let readers: [Box<dyn BufRead + Send>; 2] = [Box::new(BufReader::new(o)), Box::new(BufReader::new(e))];
-        let threads = readers.map(|mut r| {
-            let (tail, progress) = (tail.clone(), job.progress.clone());
-            let (steps, prefix) = (job.steps, self.step_prefix.clone());
-            std::thread::spawn(move || {
-                let mut raw = Vec::new();
-                while matches!(r.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
-                    let line = String::from_utf8_lossy(&raw).trim().to_string();
-                    raw.clear();
-                    // Backends report progress as "HOLO_PROGRESS <0..1> <text>".
-                    if let Some(rest) = line.strip_prefix("HOLO_PROGRESS ") {
-                        let (v, text) = rest.split_once(' ').unwrap_or((rest, ""));
-                        progress(v.parse().unwrap_or(0.0), text);
-                    } else if let Some(n) = prefix.as_deref().and_then(|p| step_after(&line, p)) {
-                        progress(n as f32 / steps as f32, "Computing");
-                    } else if !line.is_empty() {
-                        let mut t = tail.lock().unwrap();
-                        t.push(line);
-                        if t.len() > 20 {
-                            t.remove(0);
-                        }
-                    }
-                }
-            })
-        });
-        let status = loop {
-            if job.cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("cancelled");
+        let mut cmd = Command::new(self.path());
+        cmd.args(args).envs(&self.env);
+        let (progress, steps, prefix) = (job.progress.clone(), job.steps, self.step_prefix.clone());
+        run_tool(cmd, &self.id, job, move |line| {
+            // Backends report progress as "HOLO_PROGRESS <0..1> <text>".
+            if let Some(rest) = line.strip_prefix("HOLO_PROGRESS ") {
+                let (v, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                progress(v.parse().unwrap_or(0.0), text);
+            } else if let Some(n) = prefix.as_deref().and_then(|p| step_after(line, p)) {
+                progress(n as f32 / steps as f32, "Computing");
+            } else {
+                return false;
             }
-            if let Some(s) = child.try_wait()? {
-                break s;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        for t in threads {
-            let _ = t.join();
-        }
-        ensure!(status.success(), "{} failed ({status}):\n{}", self.id, tail.lock().unwrap().join("\n"));
+            true
+        })?;
         let result = out.join(&self.result);
         ensure!(result.is_file(), "{} finished without writing {}", self.id, self.result);
         Ok(result)
     }
+}
+
+/// Descriptions that come with the program, for when it runs outside of the project folder.
+const SHIPPED: [(&str, &str); 1] = [("brush.toml", include_str!("../../../backends/brush.toml"))];
+
+fn parse(text: &str, name: &str) -> Result<ProcessBackend> {
+    toml::from_str(text).with_context(|| name.to_string())
+}
+
+/// The backends of the given folder, otherwise those of `backends`, otherwise the shipped ones.
+pub fn load(dir: Option<&Path>) -> Result<Vec<Arc<dyn Backend>>> {
+    let project = Path::new("backends");
+    if let Some(dir) = dir.or(project.is_dir().then_some(project)) {
+        return load_all(dir);
+    }
+    let mut list: Vec<Arc<dyn Backend>> = vec![Arc::new(Preview)];
+    for (name, text) in SHIPPED {
+        list.push(Arc::new(parse(text, name)?));
+    }
+    Ok(list)
 }
 
 /// Built-in backend plus every backends/*.toml.
@@ -315,8 +365,7 @@ pub fn load_all(dir: &Path) -> Result<Vec<Arc<dyn Backend>>> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| Some(e.ok()?.path())).collect();
         files.sort();
         for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "toml")) {
-            let b: ProcessBackend =
-                toml::from_str(&std::fs::read_to_string(f)?).with_context(|| f.display().to_string())?;
+            let b = parse(&std::fs::read_to_string(f)?, &f.display().to_string())?;
             ensure!(list.iter().all(|x| x.id() != b.id), "backend id '{}' is used twice", b.id);
             list.push(Arc::new(b));
         }

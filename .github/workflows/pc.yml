@@ -1,0 +1,75 @@
+# Tests the PC program and builds the Docker image. Pushes to main and version tags publish it as
+# ghcr.io/<owner>/holoflat.
+name: PC program
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - name: Without the window
+        run: cargo test --workspace --locked --no-default-features
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/holoflat
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: holoflat:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Compute a small scan with it
+        run: |
+          docker run --rm holoflat:test backends
+          docker run --rm -v "$PWD/try:/data" holoflat:test demo rec --frames 12
+          docker run --rm -v "$PWD/try:/data" holoflat:test process rec preview.holo
+          docker run --rm -v "$PWD/try:/data" holoflat:test process rec brush.holo --backend brush --steps 50 --max-splats 5000
+          docker run --rm -v "$PWD/try:/data" holoflat:test info brush.holo
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

@@ -1,7 +1,8 @@
 //! Window that runs the server and shows what it is doing right now.
 
-use crate::backend::load_all;
-use crate::server::{self, App, JobState, JobView, ScanInfo, Snapshot, Upload};
+use crate::backend;
+use crate::lan::{self, Lan};
+use crate::server::{self, App, JobState, JobView, Quality, ScanInfo, Snapshot, Upload};
 use crate::usb::Cable;
 use anyhow::Result;
 use eframe::egui::{
@@ -29,7 +30,7 @@ const STUCK: Duration = Duration::from_secs(10);
 const OLD: Duration = Duration::from_secs(300);
 
 pub struct Options {
-    pub backends: PathBuf,
+    pub backends: Option<PathBuf>,
     pub data: PathBuf,
     pub bind: IpAddr,
     pub port: u16,
@@ -92,7 +93,7 @@ pub fn run(opt: Options) -> Result<()> {
 
 fn start(runtime: &tokio::runtime::Runtime, opt: &Options) -> Result<Arc<App>> {
     let listener = runtime.block_on(server::listen(opt.bind, opt.port))?;
-    let app = App::start(opt.data.clone(), server::load_token(&opt.data)?, load_all(&opt.backends)?)?;
+    let app = App::start(opt.data.clone(), server::load_token(&opt.data)?, backend::load(opt.backends.as_deref())?)?;
     let shared = app.clone();
     runtime.spawn(async move {
         if let Err(e) = server::serve(shared.clone(), listener, std::future::pending()).await {
@@ -123,13 +124,6 @@ struct Gpu {
     total_mib: f32,
 }
 
-#[derive(Clone, Default)]
-struct Lan {
-    main: Vec<IpAddr>,
-    /// Virtual adapters, VPNs and networks without a router.
-    other: Vec<IpAddr>,
-}
-
 fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
     let mut changed = None;
     let mut n = 0u64;
@@ -137,7 +131,7 @@ fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
         let gpu = gpu();
         target.lock().unwrap().gpu = gpu;
         if n.is_multiple_of(10) {
-            let lan = if bind.is_unspecified() { lan() } else { Lan { main: vec![bind], other: vec![] } };
+            let lan = lan::reachable(bind);
             target.lock().unwrap().lan = lan;
         }
         // Reading every scan is only worth it when the folder has changed. A copy into the folder
@@ -162,38 +156,6 @@ fn gpu() -> Option<Gpu> {
     let name = f.next()?.trim_start_matches("NVIDIA ").to_string();
     let mut number = || f.next()?.trim().parse::<f32>().ok();
     Some(Gpu { name, load: number()?, used_mib: number()?, total_mib: number()? })
-}
-
-#[cfg(windows)]
-fn lan() -> Lan {
-    use ipconfig::{IfType, OperStatus};
-    let mut adapters = ipconfig::get_adapters().unwrap_or_default();
-    adapters.sort_by_key(|a| a.ipv4_metric());
-    let mut lan = Lan::default();
-    for a in adapters.iter().filter(|a| a.oper_status() == OperStatus::IfOperStatusUp) {
-        let name = format!("{} {}", a.friendly_name(), a.description()).to_lowercase();
-        let home = matches!(a.if_type(), IfType::EthernetCsmacd | IfType::Ieee80211)
-            && a.gateways().iter().any(IpAddr::is_ipv4)
-            && !["vpn", "tap-", "wireguard", "tailscale"].iter().any(|w| name.contains(w));
-        for ip in a.ip_addresses() {
-            match ip {
-                IpAddr::V4(v) if v.is_loopback() || v.is_link_local() => {}
-                IpAddr::V4(_) if home => lan.main.push(*ip),
-                IpAddr::V4(_) => lan.other.push(*ip),
-                IpAddr::V6(_) => {}
-            }
-        }
-    }
-    lan
-}
-
-#[cfg(not(windows))]
-fn lan() -> Lan {
-    // Connecting a UDP socket sends nothing, it only picks the interface of the default route.
-    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr()))
-        .map(|a| a.ip());
-    Lan { main: ip.into_iter().collect(), other: vec![] }
 }
 
 // ---- window ----
@@ -242,6 +204,9 @@ impl eframe::App for Window {
                     column(ui, right, |ui| {
                         if let Some(s) = &snap {
                             connection(ui, s, &polled.lan, self.opt.port);
+                        }
+                        if let Ok(app) = &self.server {
+                            quality(ui, app);
                         }
                         if let Some(g) = &polled.gpu {
                             gpu_card(ui, g);
@@ -569,6 +534,26 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
     });
 }
 
+fn quality(ui: &mut Ui, app: &App) {
+    card(ui, "Quality of new scans", |_| {}, |ui| {
+        let now = app.quality();
+        ui.horizontal(|ui| {
+            for q in Quality::ALL {
+                let clicked = if q == now { accent_button(ui, q.label()) } else { button(ui, q.label()) }.clicked();
+                if clicked && q != now {
+                    app.set_quality(q);
+                }
+            }
+        });
+        let text = match now {
+            Quality::Fast => "For a first look, in about a third of the time.",
+            Quality::Good => "Recommended for most rooms.",
+            Quality::Best => "Finest details on the PC. Takes more than twice as long as Good.",
+        };
+        ui.add(Label::new(RichText::new(text).size(12.5).color(WEAK)).wrap());
+    });
+}
+
 fn gpu_card(ui: &mut Ui, g: &Gpu) {
     card(ui, "Graphics card", |_| {}, |ui| {
         ui.add(Label::new(strong(&g.name, 14.0)).truncate());
@@ -789,7 +774,7 @@ mod tests {
 
     #[test]
     fn addresses_are_usable_from_outside() {
-        let lan = lan();
+        let lan = lan::reachable([0, 0, 0, 0].into());
         println!("{:?}, other: {:?}", lan.main, lan.other);
         assert!(lan.main.iter().chain(&lan.other).all(|ip| !ip.is_loopback() && !ip.to_string().starts_with("169.254.")));
     }
@@ -809,7 +794,7 @@ mod tests {
         fn probe(&self) -> Result<()> {
             Ok(())
         }
-        fn run(&self, job: &crate::backend::Job) -> Result<PathBuf> {
+        fn run(&self, _: &crate::recording::Recording, job: &crate::backend::Job, _: Option<&[holo_format::Splat]>) -> Result<PathBuf> {
             while !job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -836,7 +821,7 @@ mod tests {
         }
 
         let opt = Options {
-            backends: PathBuf::new(),
+            backends: Some(PathBuf::new()),
             data: data.clone(),
             bind: IpAddr::from([127, 0, 0, 1]),
             port: 0,

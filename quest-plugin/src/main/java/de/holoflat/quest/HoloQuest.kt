@@ -1,6 +1,7 @@
 package de.holoflat.quest
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
@@ -14,6 +15,7 @@ import kotlin.concurrent.thread
 /** What Godot cannot do on its own: the headset cameras and files on a USB stick. */
 class HoloQuest(godot: Godot) : GodotPlugin(godot) {
     private var cameras: HeadsetCameras? = null
+    private var stereo: StereoWindow? = null
 
     override fun getPluginName() = "HoloQuest"
 
@@ -63,7 +65,8 @@ class HoloQuest(godot: Godot) : GodotPlugin(godot) {
         }
     }
 
-    /** Starts both cameras. Pictures are only stored after captureNext(). */
+    /** Starts both cameras, with smaller pictures if the wished size is not safe to use. Pictures are
+     *  only stored after captureNext(). */
     @UsedByGodot
     fun startCameras(folder: String, width: Int, height: Int) {
         val host = activity ?: return
@@ -85,8 +88,52 @@ class HoloQuest(godot: Godot) : GodotPlugin(godot) {
 
     override fun onMainPause() = stopCameras()
 
+    /** Brings the room or the window to the front; each runs in a process of its own. This side stays open
+     *  behind it, so coming back is quick. switch_mode() of the hybrid plugin ends this side first, which
+     *  makes every switch a new start, and lets the person choose between two entries for the room. */
+    @UsedByGodot
+    fun show(room: Boolean): Boolean {
+        val host = activity ?: return false
+        val target = Intent(Intent.ACTION_MAIN)
+            .setClassName(host, if (room) ROOM else WINDOW)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("command_line_params", arrayOf(
+                if (room) "--xr_mode_openxr" else "--xr_mode_regular", "--xr-mode", if (room) "on" else "off",
+                "--explicit-hybrid-switch")) // or the hybrid plugin goes back to the window at once
+        host.runOnUiThread { host.startActivity(if (room) target else throughHome(host, target)) }
+        return true
+    }
+
+    /** Whether the 2D window can show each eye a picture of its own. */
+    @UsedByGodot
+    fun canShowStereo() = StereoWindow.possible
+
+    @UsedByGodot
+    fun showStereo(left: String, right: String, corners: FloatArray, area: IntArray, radius: Float) {
+        val (host, page) = (activity ?: return) to (godot.renderView?.view ?: return)
+        val s = stereo ?: StereoWindow(host, page).also { stereo = it }
+        s.show(listOf(left, right), corners, area, radius)
+    }
+
+    @UsedByGodot
+    fun hideStereo() {
+        stereo?.hide()
+    }
+
+    /** From the room only the home environment can open a window beside other apps. */
+    private fun throughHome(host: Activity, target: Intent): Intent {
+        val later = PendingIntent.getActivity(host, 0, target,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_HOME)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("extra_launch_in_home_pending_intent", later)
+    }
+
     companion object {
         const val TAG = "HoloQuest"
         private const val PICK = 7421
+        private const val ROOM = "com.godot.game.GodotApp"
+        private const val WINDOW = "org.godotengine.openxr.vendors.GodotPanelApp"
     }
 }

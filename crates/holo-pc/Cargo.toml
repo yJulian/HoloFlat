@@ -12,6 +12,11 @@ path = "src/main.rs"
 name = "holo_pc"
 path = "src/lib.rs"
 
+[features]
+default = ["ui"]
+# The window. Without it, only the commands remain and no graphical libraries are needed.
+ui = ["dep:chrono", "dep:eframe", "dep:windows-sys"]
+
 [dependencies]
 holo-format = { path = "../holo-format" }
 anyhow.workspace = true
@@ -19,10 +24,11 @@ glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum = "0.8"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 clap = { version = "4", features = ["derive", "env"] }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"], optional = true }
 getrandom = "0.3"
+rusqlite = { version = "0.37", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time"] }
 toml = "0.8"
@@ -31,4 +37,4 @@ tower-http = { version = "0.6", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 ipconfig = { version = "0.3", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional = true }

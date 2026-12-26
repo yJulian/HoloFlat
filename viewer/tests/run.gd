@@ -1,6 +1,7 @@
 extends SceneTree
 ## godot --headless --path viewer --script tests/run.gd -- <recording> <server> <code>
-## Checks the depth conversion and the whole way to the PC and back.
+## Checks the depth conversion, the choice of photos, the display of what is missing and the whole way to
+## the PC and back. With nothing but a recording it is replayed through the display.
 
 
 var failed := false
@@ -18,7 +19,13 @@ func check(ok: bool, what: String) -> void:
 func _run() -> void:
 	await depth_conversion()
 	photo_choice()
+	blur()
+	stereo()
+	photo_index()
+	await coverage()
 	var args := OS.get_cmdline_user_args()
+	if args.size() == 1:
+		replay(args[0])
 	if args.size() == 3:
 		var link := PcLink.new()
 		root.add_child(link)
@@ -82,3 +89,230 @@ func photo_choice() -> void:
 	for i in 400:
 		shoot.call(Transform3D(Basis.IDENTITY, Vector3(i * 0.01, 1.6, 0)))
 	check(taken.size() >= 14 and taken.size() <= 17, "walking 4 m: %d photos" % taken.size())
+	check(Recorder.is_worth(1.0, 0) and Recorder.is_worth(0.6, 100) and not Recorder.is_worth(0.6, 5)
+			and not Recorder.is_worth(0.3, 1000), "unfinished spots bring a photo forward, but not without moving")
+
+
+## Pose of a head that turns and walks steadily, `t` in seconds.
+static func moving(degrees: float, speed: float, t: float) -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, deg_to_rad(degrees * t)), Vector3(speed * t, 1.6, 0))
+
+
+## Sees a wall 2 m away and takes in one photo for each pose. With a hand, something close covers a part.
+func look_at_wall(c: Coverage, first: int, poses: Array, hand := false) -> void:
+	const SIZE := 320
+	for i in poses.size():
+		var pose: Transform3D = poses[i]
+		var data := PackedByteArray()
+		data.resize(SIZE * SIZE * 2)
+		for y in SIZE:
+			for x in SIZE:
+				var ray := pose.basis * Vector3((x + 0.5) / SIZE * 2.0 - 1.0, 1.0 - (y + 0.5) / SIZE * 2.0, -1.0)
+				var far := (-2.0 - pose.origin.z) / ray.z if ray.z < -0.1 else 0.0
+				if hand and maxi(absi(x - SIZE / 2), absi(y - SIZE / 2)) < 60:
+					far = 0.8
+				data.encode_u16((y * SIZE + x) * 2, clampi(int(far * 1000.0), 0, 65535))
+		# The photo may be ready before or after the depth map.
+		if i % 2 == 0:
+			c.add_photo(first + i, pose, Vector2(0.74, 0.74))
+		c.add_depth(first + i, pose, [-1.0, 1.0, 1.0, -1.0], Vector2i(SIZE, SIZE), data)
+		if i % 2 == 1:
+			c.add_photo(first + i, pose, Vector2(0.74, 0.74))
+	while c._task != -1 or not c._queue.is_empty():
+		await process_frame
+
+
+func coverage() -> void:
+	var c := Coverage.new()
+	root.add_child(c)
+	var at := func(x: float, degrees := 0.0) -> Transform3D:
+		return Transform3D(Basis(Vector3.UP, deg_to_rad(degrees)), Vector3(x, 1.6, 0))
+	var states := func() -> Array:
+		var n := [0, 0, 0, 0]
+		for cell: Coverage.Cell in c._cells.values():
+			n[cell.state] += 1
+		return n
+	await look_at_wall(c, 0, [at.call(0.0)])
+	var once: Array = states.call()
+	# 3 x 3 m of wall in view
+	check(once[1] > 300 and once[1] < 450 and c.cells() == once[1] and c.share() == 0.0, "one photo: %d spots, all seen once" % once[1])
+	check(c._shown == c.cells() and c._dots.multimesh.visible_instance_count == c._shown, "each one gets a dot")
+	check(c._cells.values().all(func(cell: Coverage.Cell) -> bool:
+		return absf(cell.position.z + 2.0) < 0.01 and cell.normal.z > 0.99), "which lies on the wall")
+	await look_at_wall(c, 1, [at.call(0.0, 4.0), at.call(0.0, -4.0), at.call(0.0, 8.0), at.call(0.0, -8.0)])
+	check(states.call()[2] > 300 and c.share() == 0.0, "turning on the spot finishes nothing")
+	c.look(at.call(0.0))
+	c._look_in = 0.0
+	await look_at_wall(c, 5, [])
+	await process_frame
+	await look_at_wall(c, 5, [])
+	check(c.in_view() > 200 and c.wanted() == 0, "nor does it ask for photos")
+	c.look(at.call(0.5))
+	c._look_in = 0.0
+	await process_frame
+	await look_at_wall(c, 5, [])
+	check(c.wanted() > 200, "another one from the side would help %d spots" % c.wanted())
+	var walk := range(1, 9).map(func(i: int) -> Transform3D: return at.call(i * 0.25))
+	await look_at_wall(c, 5, walk)
+	check(c.share() > 0.5 and c.share() < 1.0, "walking past it finishes %d%% of all spots" % (c.share() * 100))
+	c.add_depth(20, at.call(5.0), [-1.0, 1.0, 1.0, -1.0], Vector2i(320, 320), PackedByteArray())
+	c.add_depth(30, at.call(5.0), [-1.0, 1.0, 1.0, -1.0], Vector2i(320, 320), PackedByteArray())
+	check(c._maps.keys() == [30], "depth maps of photos that were thrown away are forgotten")
+	c.clear()
+	check(c.cells() == 0 and c.share() == 0.0 and c._dots.multimesh.visible_instance_count == 0, "a new recording starts empty")
+	await look_at_wall(c, 0, [at.call(0.0)], true)
+	var near := func() -> int:
+		return c._cells.values().filter(func(cell: Coverage.Cell) -> bool: return cell.position.z > -1.0).size()
+	var hands: int = near.call()
+	await look_at_wall(c, 1, [at.call(0.0), at.call(0.05)])
+	check(hands > 5 and near.call() == 0, "a hand leaves no spots behind")
+	c.free()
+
+
+## Real recordings show whether the display keeps up and fills at a sensible pace.
+func replay(folder: String) -> void:
+	var c := Coverage.new()
+	var photos := {}
+	var depths := {}
+	for line in FileAccess.get_file_as_string(folder + "/frames.jsonl").split("\n", false):
+		var m: Dictionary = JSON.parse_string(line)
+		(photos if m.type == "image" else depths).get_or_add(Recorder._number(m.file), m)
+	var pose := func(m: Dictionary) -> Transform3D:
+		return Transform3D(Basis(Quaternion(m.rot[0], m.rot[1], m.rot[2], m.rot[3]).normalized()), Vector3(m.pos[0], m.pos[1], m.pos[2]))
+	var times := []
+	for n: int in photos:
+		if not depths.has(n):
+			continue
+		var p: Dictionary = photos[n]
+		var d: Dictionary = depths[n]
+		c._clock = (p.t_ns - photos.values()[0].t_ns) / 1e9
+		c.add_photo(n, pose.call(p), Vector2(p.w / p.fx, p.h / p.fy) / 2.0)
+		c.add_depth(n, pose.call(d), d.tan, Vector2i(d.w, d.h), FileAccess.get_file_as_bytes(folder + "/" + d.file))
+		var start := Time.get_ticks_usec()
+		c._sort_in(c._maps[n], c._photos[n][0], c._photos[n][1])
+		times.push_back((Time.get_ticks_usec() - start) / 1000.0)
+		c._take_over()
+		c._look_around(pose.call(p))
+		c._take_over()
+		if n % 20 == 0 or n == photos.keys()[-1]:
+			print("%3.0f s, photo %3d: %4d spots, %2d%% done, %3d unfinished in view, %3d of them gain from a photo here" % [
+					c._clock, n, c.cells(), c.share() * 100, c.in_view(), c.wanted()])
+	times.sort()
+	check(times[times.size() / 2] < 100.0, "sorting in a depth map takes %.0f ms, at most %.0f ms" % [times[times.size() / 2], times[-1]])
+	c.free()
+
+
+## Two cameras that look slightly past each other, as in the headset, with the head tilted.
+func stereo() -> void:
+	var head := Transform3D(Basis.from_euler(Vector3(-0.3, 1.1, 0.25)), Vector3(1, 1.5, -2))
+	var cams: Array[Transform3D] = []
+	var frames: Array[Dictionary] = []
+	for i in 2:
+		var side := -1.0 if i == 0 else 1.0
+		var cam := head * Transform3D(Basis.from_euler(Vector3(0.02 * side, -0.05 * side, 0.015 * side)), Vector3(0.032 * side, 0, 0))
+		var q := cam.basis.get_rotation_quaternion()
+		cams.push_back(cam)
+		frames.push_back({ "w": 1728, "h": 1728, "fx": 1169.0, "fy": 1169.0, "cx": 865.0, "cy": 860.0,
+				"pos": [cam.origin.x, cam.origin.y, cam.origin.z], "rot": [q.x, q.y, q.z, q.w] })
+	var view := StereoPhoto.arrange(frames[0], frames[1], 1.5)
+	var common: Basis = cams[0].basis * view.turns[0]
+	var apart := [] # how far right of the left eye's picture the right eye sees a point
+	for depth: float in [0.5, 1.0, 5.0]:
+		var point := head * Vector3(0.1, 0.05, -depth)
+		var seen: Array[Vector2] = []
+		for i in 2:
+			var d := common.inverse() * (point - cams[i].origin)
+			var c := cams[i].affine_inverse() * point
+			var direct := Vector2(865.0 - 1169.0 * c.x / c.z, 860.0 + 1169.0 * c.y / c.z) / 1728.0
+			check(StereoPhoto.place(view, i, d).distance_to(direct) < 1e-4, "point %.1f m away found in photo %d" % [depth, i])
+			seen.push_back(Vector2(d.x, d.y) / -d.z - Vector2(view.shift if i == 0 else -view.shift, 0))
+		check(absf(seen[0].y - seen[1].y) < 0.003, "both eyes see it at the same height")
+		apart.push_back(seen[1].x - seen[0].x)
+	check(apart[0] < -0.03 and absf(apart[1]) < 0.003 and apart[2] > 0.03, "near things come forward, far ones lie behind: %s" % [apart])
+	check(view.half.x > 0.5, "most of the photo is shown: %s" % view.half)
+	var corners := StereoPhoto.corners(view, view.half)
+	check(corners.size() == 8 and corners[0].x < corners[1].x and corners[0].y < corners[3].y, "corners start at the top left")
+	# StereoWindow.kt draws with these corners alone, so the rest of the picture has to follow from them.
+	for i in 2:
+		var ray := Vector3(0.1 * view.half.x + (view.shift if i == 0 else -view.shift), 0.4 * view.half.y, -1.0)
+		var s := 4 * i
+		check(from_corners(corners.slice(s, s + 4), Vector2(0.55, 0.3)).distance_to(StereoPhoto.place(view, i, ray)) < 1e-4,
+				"corners alone turn photo %d the same way" % i)
+	frames[1].pos = frames[0].pos
+	check(StereoPhoto.arrange(frames[0], frames[1], 1.5).is_empty(), "no 3D without two places")
+
+
+## Place `at` (0 to 1) of a picture whose corners show the given places, in perspective.
+func from_corners(c: PackedVector2Array, at: Vector2) -> Vector2:
+	var d1 := c[1] - c[2]
+	var d2 := c[3] - c[2]
+	var d3 := c[0] - c[1] + c[2] - c[3]
+	var g := d3.cross(d2) / d1.cross(d2)
+	var h := d1.cross(d3) / d1.cross(d2)
+	var a := c[1] - c[0] + g * c[1]
+	var b := c[3] - c[0] + h * c[3]
+	return (a * at.x + b * at.y + c[0]) / (g * at.x + h * at.y + 1.0)
+
+
+func blur() -> void:
+	var start := moving(0, 0, 0)
+	# 10 degrees per second for 10 ms are 0.1 degrees, with 870 pixels per radian.
+	var px := Recorder.smear(start, moving(10, 0, 0.05), 0.05, 0.01) * 1280
+	check(absf(px - 1.52) < 0.02, "turning smears %.2f pixels" % px)
+	px = Recorder.smear(start, moving(0, 0.3, 0.05), 0.05, 0.01) * 1280
+	check(absf(px - 1.74) < 0.02, "walking smears %.2f pixels" % px)
+	var steady := func(degrees: float, speed: float, exposure: float) -> bool:
+		return Recorder.is_steady(start, moving(degrees, speed, 0.05), 0.05, exposure)
+	check(steady.call(12, 0, 0.01) and not steady.call(12, 0, 0.016), "dark rooms need a calmer head")
+	check(not steady.call(25, 0, 0.001) and not steady.call(0, 0.5, 0.001), "fast movement never counts as steady")
+	var turning := moving(28, 0, 0.05)
+	check(not Recorder.is_steady(start, turning, 0.05, 0.006, Recorder.slack(1.1))
+			and Recorder.is_steady(start, turning, 0.05, 0.006, Recorder.slack(1.5)), "a gap allows turning at a normal pace")
+	check(not Recorder.is_steady(start, moving(45, 0, 0.05), 0.05, 0.006, Recorder.slack(INF)), "but no hasty turning")
+
+
+## A calm photo gets the pose of the middle of its exposure, a blurred one disappears.
+func photo_index() -> void:
+	var r := Recorder.new()
+	r._logged = true
+	r.folder = "user://test"
+	DirAccess.make_dir_recursive_absolute("user://test/images")
+	r._index = FileAccess.open("user://test/frames.jsonl", FileAccess.WRITE)
+	var zero := 1234567890123456789
+	var shoot := func(name_: String, at: int, more: Dictionary) -> void:
+		var f := FileAccess.open("user://test/images/%s.jpg" % name_, FileAccess.WRITE)
+		f.store_8(0)
+		f.close()
+		var m := { "file": "images/%s.jpg" % name_, "cam": "left", "w": 1280, "h": 1280, "fx": 870.0, "fy": 870.0,
+				"cx": 640.0, "cy": 640.0, "lens_pos": [0, 0, 0], "lens_rot": [1, 0, 0, 0] }
+		m.merge(more)
+		# As the plugin writes it: exact whole numbers, time since boot running ahead of the monotonic one.
+		r._on_image("%s,\"t_ns\":%d,\"elapsed\":%d,\"mono\":%d}" % [
+				JSON.stringify(m).left(-1), at + 7_000_000_000, at + 7_030_000_000, at + 30_000_000])
+	var remember := func(degrees: float) -> void:
+		r._times.clear()
+		r._poses.clear()
+		for i in 60:
+			r._times.push_back(zero + i * 10_000_000)
+			r._poses.push_back(moving(degrees, 0, i * 0.01))
+	var known := { "exposure_ns": 12_000_000, "iso": 400, "skew_ns": 4_000_000, "distortion": [0.1, 0, 0, 0, 0] }
+	remember.call(5.0)
+	shoot.call("calm", zero + 200_000_000, known)
+	shoot.call("plain", zero + 300_000_000, {})
+	remember.call(30.0)
+	shoot.call("fast", zero + 200_000_000, known)
+	shoot.call("lost", zero + 900_000_000, known)
+	r._index.close()
+	var lines := FileAccess.get_file_as_string("user://test/frames.jsonl").split("\n", false)
+	check(lines.size() == 2 and r.images == 2 and r._taken.size() == 2, "two of four photos are kept: %d" % lines.size())
+	check(FileAccess.file_exists("user://test/images/calm.jpg") and not FileAccess.file_exists("user://test/images/fast.jpg")
+			and not FileAccess.file_exists("user://test/images/lost.jpg"), "the others are deleted")
+	check(r._blurred > 0.0 and is_equal_approx(r._exposure, 0.012), "blur is reported")
+	check(Recorder._number("images/000012_left.jpg") == 12 and Recorder._number("depth/000012.bin") == 12, "photo and depth map find each other")
+	check(lines[0].contains("\"t_ns\":%d}" % (zero + 208_000_000)), "time of the middle of the exposure")
+	check(r._taken[0].basis.get_rotation_quaternion().angle_to(moving(5, 0, 0.208).basis.get_rotation_quaternion()) < 1e-4, "pose of the same moment")
+	var first: Dictionary = JSON.parse_string(lines[0])
+	var second: Dictionary = JSON.parse_string(lines[1])
+	check(first.exposure_ns == 12_000_000 and first.iso == 400 and first.skew_ns == 4_000_000 and first.distortion.size() == 5
+			and not second.has("exposure_ns") and not second.has("distortion"), "values of the photo, only if known")
+	r.free()

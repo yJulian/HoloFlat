@@ -7,15 +7,19 @@ Scan rooms with the Quest 3, compute them photorealistically on the PC and walk 
 The headset records photos, depth maps and its own position while you walk through a room. The PC turns
 them into Gaussian splats, and the headset or a desktop window shows the result at full scale.
 
-> **Status:** early development. Developed and tested on Windows 11 with an NVIDIA graphics card and a
-> Quest 3. File format and interface may still change.
+> **Status:** early development. Developed and tested on Windows 11 and a Quest 3. The computation runs
+> through Vulkan and has been tried on NVIDIA and on integrated Intel graphics, which take longer. File format and
+> interface may still change.
 
 ## Requirements
 
 - [Rust](https://rustup.rs), a current stable version, for the PC program
 - [Godot 4.7](https://godotengine.org), available as `godot` in the path, for the viewer
-- [Brush](https://github.com/ArthurBrussee/brush) 0.3.0 as `tools/brush/brush_app.exe`, for photorealistic
-  results. Without it, only the built-in quick preview is available.
+- [Brush](https://github.com/ArthurBrussee/brush) 0.3.0 as `tools/brush/brush_app.exe` or `brush_app` in the
+  path, for photorealistic results. Without it, only the built-in quick preview is available.
+- [COLMAP](https://github.com/colmap/colmap/releases) 4.2 unpacked as `tools/colmap`, so that there is a
+  `tools/colmap/bin/colmap.exe`. Optional, but it makes scans clearly sharper. The version without CUDA is
+  enough, it runs on the processor. `HOLOFLAT_COLMAP` can name another place, and `colmap` in the path works too.
 - A Quest 3 for your own scans. The demo below works without one.
 
 ## Project layout
@@ -49,20 +53,104 @@ shows the IP address, pairing code, transfer, computation, graphics card and fin
 stay open as long as the headset needs the PC. `cargo run -- serve` starts the same server without a
 window. Only one of the two can run at a time.
 
+Before each computation the PC repairs the recording. Depth maps and, with COLMAP, the photos correct
+the drift of the headset tracking, and differences in brightness between the photos are evened out. A
+correction that fails or does not help is left out. The activity list says what was done.
+
+The window offers three qualities for new scans. Scans with more than 200,000 splats also contain a
+version for the headset, which cannot draw more smoothly.
+
 Everything is stored under `data`. The connection is not encrypted, so run the server only in your own
 home network.
 
-## Build the Quest app
+### Without a window
 
-Needed once: Java 17, the Android SDK (`platforms;android-36`, `build-tools;36.1.0`, `platform-tools`),
-the Godot 4.7.2 export templates and [`godotopenxrvendors`](https://github.com/GodotVR/godot_openxr_vendors) 5.2.1 in
-`viewer/addons`. For the first command, `JAVA_HOME` and `ANDROID_HOME` must point to Java 17 and the SDK.
+The commands also work alone, for example on a server. Built like this, the program contains no window, needs
+no graphical libraries and runs in any folder:
 
 ```powershell
+cargo build --release --no-default-features
+```
+
+- `holoflat serve` receives recordings from the headset and prints the address, the pairing code and what it
+  is doing. `--quality fast|good|best` sets the time for a computation.
+- `holoflat process <recording> <scan.holo> --backend brush` computes a single recording.
+- `holoflat backends` tells whether Brush is found and usable, `holoflat --help` lists the rest.
+
+### Docker
+
+The image contains the program without the window, Brush and COLMAP. GitHub builds it for every change on
+`main` and for version tags (`.github/workflows/pc.yml`). Only for x86-64.
+
+```sh
+docker run -d --name holoflat --network host --device /dev/dri -v holoflat:/data ghcr.io/yjulian/holoflat
+docker logs holoflat        # shows the address and the pairing code
+```
+
+- `--device /dev/dri` is for graphics from Intel and AMD. For NVIDIA use `--gpus all` instead, with the
+  [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  installed. Without a graphics card Brush computes on the processor, which is very slow.
+- With `--network host` the headset finds the program by itself. Otherwise use `-p 47110:47110` and enter the
+  address of the computer in the headset, not the one in the log, which is only valid inside of Docker.
+- Everything is stored in `/data`. Recordings are photos of your home, so do not share this volume.
+- The USB cable only works with the program installed directly.
+
+A single recording in the current folder:
+
+```sh
+docker run --rm --device /dev/dri -v "$PWD:/data" ghcr.io/yjulian/holoflat process rec room.holo --backend brush
+```
+
+`docker build -t holoflat .` builds the image on your own computer.
+
+## Quest app
+
+The app starts as a normal 2D window, so it can stay open beside other apps while the PC computes. The room
+opens by itself for recording and for looking at a scan, and the window comes back afterwards.
+
+While recording, dots on the real surfaces show what is missing: red was photographed only once, yellow
+needs a look from another side, and finished parts have no dots any more. Every spot needs photos from
+several places; turning on the spot is not enough.
+
+Photos of a recording appear in 3D, each eye sees the one of its own camera. In the 2D window this needs Horizon OS
+with SDK 207 or later; on older systems "View in 3D" opens the photo in the room.
+
+## Build the Quest app
+
+Needed once: Java 17, the Android SDK, Godot 4.7.2 with its export templates and the OpenXR addon. With
+[scoop](https://scoop.sh) on Windows (the last command asks to accept the licence of the Android SDK):
+
+```powershell
+scoop bucket add java; scoop bucket add extras
+scoop install java/temurin17-jdk main/android-clt extras/godot@4.7.2; scoop hold godot
+android sdk install platforms/android-36 build-tools/36.1.0 platform-tools
+```
+
+- Open a new terminal afterwards, so that `JAVA_HOME` and `ANDROID_HOME` are set.
+- In Godot, install the export templates (Editor > Manage Export Templates) and enter the folders of
+  Java and the Android SDK (Editor Settings > Export > Android).
+- Unpack [`godotopenxrvendors`](https://github.com/GodotVR/godot_openxr_vendors/releases) 5.2.1 into
+  `viewer/addons`.
+
+Then, from the main folder:
+
+```powershell
+$env:GRADLE_OPTS = "-Dorg.gradle.daemon=false"  # otherwise the export does not return for hours
 quest-plugin/gradlew.bat -p quest-plugin installToViewer
 godot --headless --path viewer --install-android-build-template --export-debug Quest build/HoloFlat.apk
 adb install -r viewer/build/HoloFlat.apk
 ```
+
+## Measure quality
+
+```powershell
+cargo run --release -- process <recording> out.holo --backend brush --holdout 8
+```
+
+`--holdout 8` keeps every 8th photo out of the computation and then tells how closely the scan matches
+it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all corrections, for comparison.
+`holoflat demo <folder> --rough` creates a recording with drift, noise and changing brightness, and
+`cargo run --release --example poses -- <folder>` shows how much of the drift the corrections remove.
 
 ## Tests
 
@@ -73,4 +161,5 @@ lines of each file say how to start it.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The font [Inter](https://github.com/rsms/inter) in `viewer/fonts` has its own licence, the
+[SIL Open Font License](viewer/fonts/LICENSE.txt).

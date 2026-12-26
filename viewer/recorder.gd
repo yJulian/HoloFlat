@@ -8,21 +8,37 @@ signal failed(text: String)
 signal saved(file: String) # complete on the storage and part of the recording
 
 const INTERVAL := 0.4 # shortest time between two photos
-const MAX_TURN := deg_to_rad(35.0) # per second; faster photos are blurred
-const MAX_SPEED := 0.6 # metres per second
+const MAX_TURN := deg_to_rad(20.0) # per second; beyond, poses and rolling shutter get inexact
+const MAX_SPEED := 0.4 # metres per second
+# How far the picture may smear while it is exposed, as a share of its width. A photo is asked for
+# below the first value and thrown away above the second, as the head moves on in between.
+const WANTED_SMEAR := 2.0 / 1280
+const MAX_SMEAR := 3.0 / 1280
+# A gap between the photos harms more than a little blur. So the limits above rise by up to this much
+# while the view moves away from all photos so far. People turn at 25 to 30 degrees per second.
+const SLACK := 1.5
+const USUAL_DISTANCE := 1.5 # metres to what is seen, turns walking into smear
+const USUAL_EXPOSURE := 0.01 # seconds, indoors, for headsets that do not tell
+const USUAL_FOCAL := 0.68 # share of the picture width, for a view of 73 degrees
 # A photo is worth taking once it differs this much from every earlier one. The camera sees
 # about 73 degrees, so neighbouring photos still share most of the picture, as training needs.
 const NEW_ANGLE := deg_to_rad(15.0)
 const NEW_DISTANCE := 0.25
+# Already this share of it is enough where this many unfinished cells in view gain a new direction.
+const LEAST_NEWS := 0.5
+const WANTED_CELLS := 40
 const IDLE_HINT := 2.5 # seconds without a useful view before saying so
-const SIZE := 1280
-const FREE_BYTES := 1 << 30
+const SIZE := 1728 # wished; the plugin takes 1280 where this is not safe to use
+const FREE_BYTES := 2 << 30
+const AROUND := 25_000_000 # nanoseconds before and after a photo in which its movement is measured
 const DEPTH_SIZE := 320 # as in depth_copy.gdshader
 
 var folder := ""
 var images := 0
 var depths := 0
 var running := false
+var paused := false # the cameras go on, but no photo is kept
+var coverage := Coverage.new() # shows where photos are missing
 var _camera: XRCamera3D
 var _plugin: Object
 var _depth: Object
@@ -38,6 +54,13 @@ var _copy: SubViewport
 var _taken: Array[Transform3D] = [] # head poses of the photos so far
 var _idle := 0.0
 var _fast := 0.0
+var _blurred := 0.0 # seconds left to show that a photo was thrown away
+var _exposure := USUAL_EXPOSURE # of the latest photo, in seconds
+var _lens := Transform3D.IDENTITY # of the latest photo, relative to the head
+
+
+func _init() -> void:
+	add_child(coverage)
 
 
 func setup(camera: XRCamera3D) -> void:
@@ -59,7 +82,7 @@ func start() -> bool:
 		failed.emit("This headset provides no depth data.")
 		return false
 	if DirAccess.open("user://").get_space_left() < FREE_BYTES:
-		failed.emit("Not enough free storage. 1 GB is needed.")
+		failed.emit("Not enough free storage. 2 GB are needed.")
 		return false
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
 	folder = "user://recordings/" + stamp
@@ -78,18 +101,31 @@ func start() -> bool:
 	_taken.clear()
 	_idle = 0.0
 	_fast = 0.0
+	_blurred = 0.0
+	_exposure = USUAL_EXPOSURE
+	coverage.clear()
+	coverage.visible = true
 	_depth.start_environment_depth()
 	if _copy == null:
 		_make_copy()
 	_plugin.startCameras(ProjectSettings.globalize_path(folder + "/images"), SIZE, SIZE)
 	running = true
+	paused = false
 	return true
+
+
+func pause(on: bool) -> void:
+	paused = on
+	coverage.visible = not on
+	_idle = 0.0
+	_fast = 0.0
 
 
 func stop() -> void:
 	if not running:
 		return
 	running = false
+	coverage.visible = false
 	_plugin.stopCameras()
 	# Pictures and depth maps still on their way belong to the recording.
 	await get_tree().create_timer(0.5).timeout
@@ -107,15 +143,20 @@ func _process(delta: float) -> void:
 		if _times.size() > 180:
 			_times.remove_at(0)
 			_poses.remove_at(0)
+	if paused:
+		return
 	_next -= delta
-	var fresh := is_new(_camera.transform, _taken)
-	var steady := _is_steady()
+	var news := novelty(_camera.transform, _taken)
+	coverage.look(_camera.transform * _lens)
+	var fresh := is_worth(news, coverage.wanted())
+	var steady := _is_steady(slack(news))
 	_idle = 0.0 if fresh else _idle + delta
 	_fast = _fast + delta if fresh and not steady else 0.0
-	if _fast > 1.0:
+	_blurred -= delta
+	if _fast > 1.0 or _blurred > 0.0:
 		changed.emit(images, "A little slower, or the photos will be blurred", false)
 	elif _idle > IDLE_HINT:
-		changed.emit(images, "Everything here is recorded. Move on or turn around.", false)
+		changed.emit(images, _idle_hint(), false)
 	else:
 		changed.emit(images, "Keep walking slowly and look around", true)
 	if _next <= 0.0 and fresh and steady:
@@ -126,33 +167,69 @@ func _process(delta: float) -> void:
 		_counter += 1
 
 
-func _is_steady() -> bool:
+## What helps when nothing new comes into view.
+func _idle_hint() -> String:
+	if coverage.in_view() >= WANTED_CELLS:
+		return "Step aside and look at the spots from there"
+	if coverage.share() > 0.8:
+		return "Nearly everything is done. You can finish."
+	return "All done here. Turn to the red spots."
+
+
+func _is_steady(more: float) -> bool:
 	var n := _times.size()
 	if n < 6:
 		return false
-	var a := _poses[n - 6]
-	var b := _poses[n - 1]
-	var seconds := maxf(1e-3, (_times[n - 1] - _times[n - 6]) / 1e9)
-	return (a.basis.get_rotation_quaternion().angle_to(b.basis.get_rotation_quaternion()) < MAX_TURN * seconds
-			and a.origin.distance_to(b.origin) < MAX_SPEED * seconds)
+	return is_steady(_poses[n - 6], _poses[n - 1], (_times[n - 1] - _times[n - 6]) / 1e9, _exposure, more)
 
 
-## Turning and walking add up, so a bit of both counts as well. Rolling the head shows
-## nothing new, so only the viewing direction matters.
-static func is_new(view: Transform3D, taken: Array[Transform3D]) -> bool:
+## Whether a photo that is exposed this long is worth taking while the head moves from a to b.
+## `more` raises the limits, see SLACK.
+static func is_steady(a: Transform3D, b: Transform3D, seconds: float, exposure: float, more := 1.0) -> bool:
+	seconds = maxf(1e-3, seconds)
+	return (_turn(a, b) < MAX_TURN * more * seconds and a.origin.distance_to(b.origin) < MAX_SPEED * more * seconds
+			and smear(a, b, seconds, exposure) < WANTED_SMEAR * more)
+
+
+## How far the picture moves during the exposure, as a share of its width.
+static func smear(a: Transform3D, b: Transform3D, seconds: float, exposure: float, focal := USUAL_FOCAL) -> float:
+	return (_turn(a, b) + a.origin.distance_to(b.origin) / USUAL_DISTANCE) / maxf(1e-3, seconds) * exposure * focal
+
+
+static func _turn(a: Transform3D, b: Transform3D) -> float:
+	return a.basis.get_rotation_quaternion().angle_to(b.basis.get_rotation_quaternion())
+
+
+## How far a view is from the nearest photo; from 1 on it is worth another one. Turning and walking add
+## up, so a bit of both counts as well. Rolling the head shows nothing new, so only the viewing direction
+## matters.
+static func novelty(view: Transform3D, taken: Array[Transform3D]) -> float:
+	var least := INF
 	for t in taken:
-		if view.basis.z.angle_to(t.basis.z) / NEW_ANGLE + view.origin.distance_to(t.origin) / NEW_DISTANCE < 1.0:
-			return false
-	return true
+		least = minf(least, view.basis.z.angle_to(t.basis.z) / NEW_ANGLE + view.origin.distance_to(t.origin) / NEW_DISTANCE)
+	return least
+
+
+## Walking slowly past something, spots gain a new direction before the whole view counts as new.
+static func is_worth(news: float, wanted: int) -> bool:
+	return news >= 1.0 or news >= LEAST_NEWS and wanted >= WANTED_CELLS
+
+
+static func is_new(view: Transform3D, taken: Array[Transform3D]) -> bool:
+	return novelty(view, taken) >= 1.0
+
+
+static func slack(news: float) -> float:
+	return clampf(news, 1.0, SLACK)
 
 
 ## Head pose at a past moment, or null if it is not covered by the history.
-func _pose_at(t: int) -> Variant:
-	var i := _times.bsearch(t)
-	if i == 0 or i >= _times.size():
+static func pose_at(times: PackedInt64Array, poses: Array[Transform3D], t: int) -> Variant:
+	var i := times.bsearch(t)
+	if i == 0 or i >= times.size():
 		return null
-	var f := float(t - _times[i - 1]) / float(_times[i] - _times[i - 1])
-	return _poses[i - 1].interpolate_with(_poses[i], f)
+	var f := float(t - times[i - 1]) / float(times[i] - times[i - 1])
+	return poses[i - 1].interpolate_with(poses[i], f)
 
 
 func _on_image(text: String) -> void:
@@ -164,11 +241,29 @@ func _on_image(text: String) -> void:
 	var elapsed := _long(text, "elapsed")
 	if absi(elapsed - t) < absi(mono - t):
 		t += mono - elapsed
-	var head: Variant = _pose_at(t)
+	var exposure: float = m.get("exposure_ns", USUAL_EXPOSURE * 1e9)
+	# The time stamp is the start of the first row. The pose belongs to the middle of the picture.
+	t += int((exposure + m.get("skew_ns", 0.0)) / 2.0)
+	# The history runs ahead of the photos, as it holds predictions. If not, wait for it.
+	for i in 5:
+		if not is_inside_tree() or not _times.is_empty() and _times[-1] > t + AROUND:
+			break
+		await get_tree().process_frame
+	var head: Variant = pose_at(_times, _poses, t)
 	if not _logged:
 		_logged = true
-		print("HoloFlat clock: image %d, newest pose %d, now %d" % [t, _times[-1] if _times.size() else 0, mono])
+		print("HoloFlat clock: image %d, newest pose %d, now %d, exposure %.1f ms, iso %s, skew %.1f ms" % [
+				t, _times[-1] if _times.size() else 0, mono, exposure / 1e6, m.get("iso", "?"), m.get("skew_ns", 0.0) / 1e6])
 	if head == null or _index == null or not _index.is_open():
+		_discard(m.file)
+		return
+	_exposure = exposure / 1e9
+	# Between two frames the tracking noise would count as movement, so look a little further.
+	var a: Variant = pose_at(_times, _poses, t - AROUND)
+	var b: Variant = pose_at(_times, _poses, t + AROUND)
+	if a != null and b != null and smear(a, b, 2e-9 * AROUND, _exposure, m.fx / m.w) > MAX_SMEAR * slack(novelty(head, _taken)):
+		_blurred = 1.5
+		_discard(m.file) # the view stays new, so the next photo makes up for it
 		return
 	# Android describes the camera with +Z forward and +Y down, relative to the head.
 	var r: Array = m.lens_rot
@@ -176,10 +271,27 @@ func _on_image(text: String) -> void:
 	var lens := Transform3D(
 			Basis(Quaternion(r[0], r[1], r[2], r[3]).normalized().inverse()) * Basis(Vector3.RIGHT, PI),
 			Vector3(p[0], p[1], p[2]))
+	var extra := { "cam": m.cam, "w": int(m.w), "h": int(m.h), "fx": m.fx, "fy": m.fy, "cx": m.cx, "cy": m.cy }
+	for key: String in ["exposure_ns", "iso", "skew_ns"]:
+		if m.has(key):
+			extra[key] = int(m[key])
+	if m.has("distortion"):
+		extra.distortion = m.distortion
 	images += 1
 	_taken.push_back(head)
-	_write("image", m.file, t, head * lens, {
-		"cam": m.cam, "w": int(m.w), "h": int(m.h), "fx": m.fx, "fy": m.fy, "cx": m.cx, "cy": m.cy })
+	_lens = lens
+	coverage.add_photo(_number(m.file), head * lens, Vector2(m.w / m.fx, m.h / m.fy) / 2.0)
+	_write("image", m.file, t, head * lens, extra)
+
+
+## A photo that is not part of the recording must not stay on the headset.
+func _discard(file: String) -> void:
+	DirAccess.remove_absolute(folder + "/" + file)
+
+
+## "images/000012_left.jpg" and "depth/000012.bin" belong together.
+static func _number(file: String) -> int:
+	return file.get_file().get_slice("_", 0).to_int()
 
 
 func _long(text: String, field: String) -> int:
@@ -277,10 +389,11 @@ func _convert_depth(image: Image, pv: Projection, inv: Projection, number: int, 
 	f.store_buffer(out)
 	f.close()
 	var tan := [ray.call(-1.0, 0.0).dot(right), ray.call(1.0, 0.0).dot(right), ray.call(0.0, 1.0).dot(up), ray.call(0.0, -1.0).dot(up)]
-	_depth_done.call_deferred(file, t, Transform3D(Basis(right, up, -forward), pos), { "w": w, "h": h, "tan": tan })
+	_depth_done.call_deferred(file, t, Transform3D(Basis(right, up, -forward), pos), { "w": w, "h": h, "tan": tan }, out)
 
 
-func _depth_done(file: String, t: int, pose: Transform3D, extra: Dictionary) -> void:
+func _depth_done(file: String, t: int, pose: Transform3D, extra: Dictionary, data: PackedByteArray) -> void:
 	if _index.is_open():
 		depths += 1
 		_write("depth", file, t, pose, extra)
+		coverage.add_depth(_number(file), pose, extra.tan, Vector2i(extra.w, extra.h), data)

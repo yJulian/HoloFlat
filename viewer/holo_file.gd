@@ -15,7 +15,8 @@ var error := ""
 
 
 ## Loads at most `budget` splats. Chunks hold the most important splats first, so taking
-## the same share of each chunk gives an evenly thinned scan.
+## the same share of each chunk gives an evenly thinned scan. Large scans also contain a version
+## that was computed for few splats, which looks better than leaving some out.
 static func load_file(path: String, budget: int) -> HoloFile:
 	var h := HoloFile.new()
 	var zip := ZIPReader.new()
@@ -29,8 +30,11 @@ static func load_file(path: String, budget: int) -> HoloFile:
 		h.error = "The file needs a newer version of HoloFlat."
 	else:
 		h.manifest = parsed
-		var share := minf(1.0, float(budget) / maxf(1.0, parsed.splat_count))
-		for c: Dictionary in parsed.chunks:
+		var level: Dictionary = parsed
+		if parsed.splat_count > budget and parsed.get("lite") is Dictionary:
+			level = parsed.lite
+		var share := minf(1.0, float(budget) / maxf(1.0, level.splat_count))
+		for c: Dictionary in level.chunks:
 			if not h._decode(zip.read_file(c.file), share):
 				h.error = "The file is damaged (%s)." % c.file
 				break

@@ -1,10 +1,11 @@
 class_name QuestUi
 extends Node3D
-## The floating window of the headset app. Normal Godot controls are drawn into a texture on a
-## panel in the room, and the controllers point at it like a mouse. This file only knows how
-## pages look; what they do comes in as Callables from main.gd.
+## The pages of the headset app. They are normal Godot controls, shown in one of two ways: as an
+## ordinary 2D window of Horizon OS, or drawn into a texture on a panel in the room, at which the
+## controllers point like a mouse. This file only knows how pages look; what they do comes in as
+## Callables from main.gd.
 
-signal pc_pressed
+signal section_chosen(name: String) # one of SECTIONS
 
 const PIXELS := Vector2i(1200, 800)
 const WIDTH := 1.1 # metres, about 50 degrees wide at arm's length plus a bit
@@ -15,29 +16,33 @@ const FOLLOW_ANGLE := deg_to_rad(32.0)
 const FOLLOW_DISTANCE := 0.45
 const FOLLOW_SPEED := 4.0
 
-const BACKGROUND := Color("0e1116f5")
-const SURFACE := Color("1c222c")
-const SURFACE_HOVER := Color("2c3542")
-const ACCENT := Color("54d0b4")
-const TEXT := Color("f2f5fa")
-const MUTED := Color("a3afc2")
-const GOOD := Color("5fd99a")
-const WARN := Color("ffb454")
+const BACKGROUND := Color("0c0f15f7")
+const RAIL := Color("12161f")
+const SURFACE := Color("191e29")
+const SURFACE_HOVER := Color("252c3a")
+const LINE := Color("ffffff12")
+const LINE_HOVER := Color("ffffff38")
+const ACCENT := Color("5eead4")
+const INK := Color("06141a") # text on the accent colour
+const TEXT := Color("f4f6fb")
+const MUTED := Color("98a3b8")
+const GOOD := Color("4ade80")
+const WARN := Color("fbbf24")
+const BAD := Color("ff6b6b")
+
+const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "pc": "Computer" }
+const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "pc": "pc" }
+const COLUMNS := 3
 
 ## Counts pages, so a slow answer can tell that the person has moved on.
 var page := 0
 
-var _view := SubViewport.new()
+var _flat_window := false
+var _frame := PanelContainer.new() # everything on the pages is below this
+var _view: SubViewport # only in the room, like the rest down to _place
 var _quad := MeshInstance3D.new()
-var _title := Label.new()
-var _back := Button.new()
-var _pill := Button.new()
-var _body := MarginContainer.new()
-var _bar: ProgressBar
-var _bar_text: Label
 var _dot := MeshInstance3D.new()
 var _ray := MeshInstance3D.new()
-var _back_action := Callable()
 var _active: XRController3D
 var _hovered: Control
 var _pointer := Vector2(-10, -10)
@@ -47,34 +52,72 @@ var _following := false
 var _pressed := false
 var _place := Vector2(DISTANCE, -0.12) # distance and height relative to the head, changed by moving it
 
+var _rail := PanelContainer.new()
+var _tabs := {} # section -> Button
+var _title := Label.new()
+var _back := Button.new()
+var _pill := Button.new()
+var _body := MarginContainer.new()
+var _bar: ProgressBar
+var _bar_text: Label
+var _bar_number: Label
+var _back_action := Callable()
+static var _fonts := {}
+static var _pictures := {} # file -> Texture2D
+static var _loading: Array[int] = [] # tasks that load pictures
+var _stereo: StereoPhoto # only in the room
+var window_stereo: Object # does the same in the 2D window, see StereoWindow.kt; null if the headset cannot
+var _show_again := Callable() # the photo of this page in 3D, for when the window changes its size
 
-func _init() -> void:
+
+## `flat_window`: the app runs as a 2D window, so the pages fill it.
+func _init(flat_window := false) -> void:
+	_flat_window = flat_window
+	_build_frame()
+	if flat_window:
+		var layer := CanvasLayer.new()
+		layer.add_child(_frame)
+		add_child(layer)
+		ready.connect(func() -> void: get_viewport().size_changed.connect(func() -> void:
+			if _show_again.is_valid():
+				_show_again.call_deferred()))
+		return
+	_view = SubViewport.new()
 	_view.size = PIXELS
 	_view.transparent_bg = true
 	_view.disable_3d = true
 	_view.gui_embed_subwindows = true
 	_view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	_view.add_child(_frame)
 	add_child(_view)
 	_quad.mesh = QuadMesh.new()
 	(_quad.mesh as QuadMesh).size = Vector2(WIDTH, WIDTH * PIXELS.y / PIXELS.x)
 	_quad.material_override = panel_material(_view, 20)
 	add_child(_quad)
-	_build_frame()
+	_stereo = StereoPhoto.new()
+	add_child(_stereo)
 
 	var ball := SphereMesh.new()
 	ball.radius = 0.006
 	ball.height = 0.012
 	_dot.mesh = ball
-	_dot.material_override = _flat(ACCENT, 22)
+	_dot.material_override = _flat(TEXT, 22)
 	_dot.top_level = true
 	add_child(_dot)
 	var beam := BoxMesh.new()
 	beam.size = Vector3(0.002, 0.002, 1)
 	_ray.mesh = beam
-	_ray.material_override = _flat(Color(ACCENT, 0.5), 21)
+	_ray.material_override = _flat(Color(TEXT, 0.35), 21)
 	_ray.top_level = true
 	add_child(_ray)
 	close()
+
+
+## What is static or still loading would outlive the graphics when the app ends, and crash then.
+func _exit_tree() -> void:
+	_collect(true)
+	_pictures.clear()
+	_fonts.clear()
 
 
 ## Shows a 2D viewport on a mesh, in front of everything else.
@@ -96,6 +139,18 @@ static func _flat(color: Color, priority: int) -> StandardMaterial3D:
 	return mat
 
 
+# --- building blocks ----------------------------------------------------------------------
+
+
+static func font(weight: int) -> Font:
+	if not _fonts.has(weight):
+		var f := FontVariation.new()
+		f.base_font = load("res://fonts/InterVariable.ttf")
+		f.variation_opentype = { TextServerManager.get_primary_interface().name_to_tag("wght"): weight }
+		_fonts[weight] = f
+	return _fonts[weight]
+
+
 static func box(color: Color, radius: int, margin := 0, border := Color.TRANSPARENT) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = color
@@ -104,17 +159,25 @@ static func box(color: Color, radius: int, margin := 0, border := Color.TRANSPAR
 	s.set_content_margin_all(margin)
 	if border.a > 0.0:
 		s.border_color = border
-		s.set_border_width_all(3)
+		s.set_border_width_all(2)
 	return s
 
 
-static func label(text: String, size: int, color := TEXT) -> Label:
+static func label(text: String, size: int, color := TEXT, weight := 400) -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", font(weight))
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+static func _line(text: String, size: int, color := TEXT, weight := 400) -> Label:
+	var l := label(text, size, color, weight)
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	return l
 
 
@@ -131,230 +194,514 @@ static func _icon(name_: String, size: int, color: Color) -> TextureRect:
 	return t
 
 
-static func _style(b: Button, normal: Color, hover: Color, radius: int, border := ACCENT) -> void:
+## An icon on a tinted round square.
+static func _badge(name_: String, size: int, color: Color) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", box(Color(color, 0.14), size / 3, size / 4))
+	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	p.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(_icon(name_, size / 2, color))
+	return p
+
+
+static func _column(gap: int, parts := []) -> VBoxContainer:
+	var c := VBoxContainer.new()
+	c.add_theme_constant_override("separation", gap)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for p: Control in parts:
+		c.add_child(p)
+	return c
+
+
+static func _row(gap: int, parts := []) -> HBoxContainer:
+	var r := HBoxContainer.new()
+	r.add_theme_constant_override("separation", gap)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for p: Control in parts:
+		r.add_child(p)
+	return r
+
+
+static func _style(b: Button, normal: Color, hover: Color, radius: int, border := LINE, border_hover := LINE_HOVER, margin := 18) -> void:
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_stylebox_override("normal", box(normal, radius, 20))
-	b.add_theme_stylebox_override("hover", box(hover, radius, 20, border))
-	b.add_theme_stylebox_override("pressed", box(hover.darkened(0.25), radius, 20, border))
-	b.add_theme_stylebox_override("disabled", box(Color(normal, 0.4), radius, 20))
+	for s: Array in [["normal", normal, border], ["hover", hover, border_hover], ["pressed", hover.darkened(0.2), border_hover],
+			["disabled", Color(normal, normal.a * 0.35), Color.TRANSPARENT]]:
+		var look := box(s[1], radius, 18, s[2])
+		look.content_margin_left = margin
+		look.content_margin_right = margin
+		b.add_theme_stylebox_override(s[0], look)
+
+
+static func _text_colors(b: Button, color: Color, hover := color) -> void:
+	b.add_theme_color_override("font_color", color)
+	b.add_theme_color_override("icon_normal_color", color)
+	for state: String in ["hover", "pressed"]:
+		b.add_theme_color_override("font_%s_color" % state, hover)
+		b.add_theme_color_override("icon_%s_color" % state, hover)
 
 
 static func button(text: String, action: Callable, primary := false) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(220, 92)
-	b.add_theme_font_size_override("font_size", 32)
-	_style(b, ACCENT if primary else SURFACE, ACCENT.lightened(0.25) if primary else SURFACE_HOVER, 26,
-			TEXT if primary else ACCENT)
-	for state: String in ["font_color", "font_hover_color", "font_pressed_color"]:
-		b.add_theme_color_override(state, Color("08131c") if primary else TEXT)
+	b.custom_minimum_size = Vector2(200, 80)
+	b.add_theme_font_override("font", font(600))
+	b.add_theme_font_size_override("font_size", 27)
+	if primary:
+		_style(b, ACCENT, ACCENT.lightened(0.35), 40, Color.TRANSPARENT, Color.TRANSPARENT, 32)
+	else:
+		_style(b, SURFACE, SURFACE_HOVER, 40, LINE, LINE_HOVER, 32)
+	_text_colors(b, INK if primary else TEXT)
 	b.pressed.connect(action)
 	return b
 
 
 ## A button that holds any layout instead of a single line of text.
-static func _card(content: Control, action: Callable, height: int) -> Button:
+static func _card(content: Control, action: Callable, margin := 24, radius := 28) -> Button:
 	var b := Button.new()
-	b.custom_minimum_size.y = height
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style(b, SURFACE, SURFACE_HOVER, 30)
+	b.mouse_filter = Control.MOUSE_FILTER_PASS # so that lists can be dragged at their cards
+	_style(b, SURFACE, SURFACE_HOVER, radius)
 	var m := MarginContainer.new()
 	m.set_anchors_preset(Control.PRESET_FULL_RECT)
 	m.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for side: String in ["left", "right"]:
-		m.add_theme_constant_override("margin_" + side, 30)
-	for side: String in ["top", "bottom"]:
-		m.add_theme_constant_override("margin_" + side, 16)
-	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side: String in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, margin)
 	m.add_child(content)
 	b.add_child(m)
+	# A button does not grow with its children by itself.
+	var fit := func() -> void: b.custom_minimum_size = m.get_combined_minimum_size()
+	m.minimum_size_changed.connect(fit)
+	b.ready.connect(fit)
 	b.pressed.connect(action)
 	return b
 
 
-static func _row_card(icon: String, title: String, sub: String, action: Callable, height: int) -> Button:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 26)
-	if icon != "":
-		row.add_child(_icon(icon, 60, ACCENT))
-	var words := VBoxContainer.new()
-	words.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	words.alignment = BoxContainer.ALIGNMENT_CENTER
-	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for l: Label in [label(title, 34), label(sub, 25, MUTED)]:
-		l.autowrap_mode = TextServer.AUTOWRAP_OFF
-		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		if l.text != "":
-			words.add_child(l)
-	row.add_child(words)
-	row.add_child(_icon("next", 36, MUTED))
-	return _card(row, action, height)
+## A photo with round corners. It appears once it is loaded; until then, and without a photo, there is an icon.
+static func _picture(file: String, fallback: String, size: Vector2) -> Control:
+	var holder := PanelContainer.new()
+	holder.custom_minimum_size = size
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tint := box(Color("1e2636"), 20)
+	holder.add_theme_stylebox_override("panel", tint)
+	var icon := _icon(fallback, int(size.y * 0.36), Color(ACCENT, 0.55))
+	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	holder.add_child(icon)
+	if file == "":
+		return holder
+	var photo := TextureRect.new()
+	photo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	photo.stretch_mode = TextureRect.STRETCH_SCALE
+	photo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://thumb.gdshader")
+	mat.set_shader_parameter("radius", 20.0)
+	photo.material = mat
+	photo.resized.connect(func() -> void: mat.set_shader_parameter("size", photo.size))
+	holder.add_child(photo)
+	var show := func(t: Texture2D) -> void:
+		photo.texture = t
+		icon.visible = false
+	if _pictures.has(file):
+		show.call(_pictures[file])
+	else:
+		photo.ready.connect(_load_picture.bind(file, size.x / size.y, photo, show), CONNECT_ONE_SHOT)
+	return holder
+
+
+## Decoding a photo takes too long for the main thread.
+static func _load_picture(file: String, aspect: float, owner_: Node, show: Callable) -> void:
+	var id := owner_.get_instance_id()
+	_in_background(func() -> void:
+		var image := Image.load_from_file(file)
+		if image == null or image.is_empty():
+			return
+		var h := mini(image.get_height(), int(image.get_width() / aspect))
+		image = image.get_region(Rect2i(0, (image.get_height() - h) / 2, image.get_width(), h))
+		image.resize(560, int(560 / aspect), Image.INTERPOLATE_BILINEAR)
+		image.generate_mipmaps()
+		(func() -> void:
+			_pictures[file] = ImageTexture.create_from_image(image)
+			if is_instance_id_valid(id): # the page may be gone by now
+				show.call(_pictures[file])).call_deferred())
+
+
+static func _in_background(work: Callable) -> void:
+	_collect(false)
+	_loading.push_back(WorkerThreadPool.add_task(work))
+
+
+## Godot keeps a task until somebody waits for it.
+static func _collect(all: bool) -> void:
+	for id: int in _loading.duplicate():
+		if all or WorkerThreadPool.is_task_completed(id):
+			WorkerThreadPool.wait_for_task_completion(id)
+			_loading.erase(id)
+
+
+# --- frame ----------------------------------------------------------------------------------
 
 
 func _build_frame() -> void:
-	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	panel.add_theme_stylebox_override("panel", box(BACKGROUND, 48, 44))
-	_view.add_child(panel)
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 32)
-	panel.add_child(column)
-	var head := HBoxContainer.new()
-	head.custom_minimum_size.y = 76
-	head.add_theme_constant_override("separation", 24)
-	column.add_child(head)
-	_style(_back, SURFACE, SURFACE_HOVER, 38)
-	_back.custom_minimum_size = Vector2(76, 76)
+	_frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# As a window, Horizon OS cuts the corners.
+	_frame.add_theme_stylebox_override("panel", box(Color(BACKGROUND, 1.0), 0) if _flat_window else box(BACKGROUND, 48, 0, LINE))
+	var look := Theme.new()
+	look.default_font = font(400)
+	_frame.theme = look
+	var sides := _row(0, [_rail])
+	_frame.add_child(sides)
+
+	_rail.custom_minimum_size.x = 260
+	var back := box(RAIL, 0 if _flat_window else 48, 24)
+	back.corner_radius_top_right = 0
+	back.corner_radius_bottom_right = 0
+	_rail.add_theme_stylebox_override("panel", back)
+	var name_ := _line("HoloFlat", 27, TEXT, 700)
+	name_.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	name_.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var logo := _row(12, [_icon("cube", 38, ACCENT), name_])
+	logo.custom_minimum_size.y = 72
+	var items := _column(8, [logo])
+	_rail.add_child(items)
+	for s: String in SECTIONS:
+		var b := Button.new()
+		b.text = SECTIONS[s]
+		b.icon = load("res://icons/%s.svg" % SECTION_ICONS[s])
+		b.expand_icon = true
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size.y = 70
+		b.add_theme_constant_override("icon_max_width", 32)
+		b.add_theme_constant_override("h_separation", 16)
+		b.add_theme_font_size_override("font_size", 25)
+		b.pressed.connect(func() -> void: section_chosen.emit(s))
+		items.add_child(b)
+		_tabs[s] = b
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	items.add_child(gap)
+	_style(_pill, SURFACE, SURFACE_HOVER, 32)
+	_pill.custom_minimum_size.y = 64
+	_pill.add_theme_font_override("font", font(500))
+	_pill.add_theme_font_size_override("font_size", 21)
+	_pill.pressed.connect(func() -> void: section_chosen.emit("pc"))
+	items.add_child(_pill)
+
+	var inset := MarginContainer.new()
+	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side: String in ["left", "right", "top", "bottom"]:
+		inset.add_theme_constant_override("margin_" + side, 36)
+	sides.add_child(inset)
+	_style(_back, SURFACE, SURFACE_HOVER, 32)
+	_back.custom_minimum_size = Vector2(64, 64)
+	_back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_back.icon = load("res://icons/back.svg")
 	_back.expand_icon = true
 	_back.pressed.connect(func() -> void: _back_action.call())
-	head.add_child(_back)
-	_title.add_theme_font_size_override("font_size", 46)
+	_title.add_theme_font_override("font", font(650))
+	_title.add_theme_font_size_override("font_size", 40)
 	_title.add_theme_color_override("font_color", TEXT)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	head.add_child(_title)
-	_style(_pill, SURFACE, SURFACE_HOVER, 38)
-	_pill.custom_minimum_size = Vector2(0, 76)
-	_pill.add_theme_font_size_override("font_size", 26)
-	_pill.pressed.connect(func() -> void: pc_pressed.emit())
-	head.add_child(_pill)
+	var head := _row(20, [_back, _title])
+	head.custom_minimum_size.y = 64
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	column.add_child(_body)
+	inset.add_child(_column(28, [head, _body]))
 	set_pc("Looking for PC", MUTED)
+	select("home")
 
 
-## Connection state in the top right corner.
+## Connection state at the lower left.
 func set_pc(text: String, color: Color) -> void:
 	_pill.text = "●  " + text
-	for state: String in ["font_color", "font_hover_color", "font_pressed_color"]:
-		_pill.add_theme_color_override(state, color)
+	_text_colors(_pill, color)
+
+
+## Marks a section at the side. An empty name takes the whole side away, for the small menu in a scan.
+func select(section: String) -> void:
+	_rail.visible = section != ""
+	for s: String in _tabs:
+		var on := s == section
+		var b: Button = _tabs[s]
+		_style(b, Color(ACCENT, 0.13) if on else Color.TRANSPARENT, Color(ACCENT, 0.2) if on else SURFACE, 24, Color.TRANSPARENT, Color.TRANSPARENT, 16)
+		b.add_theme_font_override("font", font(600 if on else 500))
+		_text_colors(b, ACCENT if on else MUTED, ACCENT if on else TEXT)
 
 
 func _start(title: String, content: Control, back := Callable()) -> int:
 	page += 1
+	if _stereo:
+		_stereo.visible = false
+	if _show_again.is_valid():
+		_show_again = Callable()
+		window_stereo.hideStereo()
 	_title.text = title
 	_back_action = back
 	_back.visible = back.is_valid()
 	_bar = null
 	_bar_text = null
+	_bar_number = null
 	for c in _body.get_children():
 		_body.remove_child(c)
 		c.queue_free()
 	_body.add_child(content)
+	if is_inside_tree(): # new pages come up softly
+		content.modulate.a = 0.0
+		content.create_tween().tween_property(content, "modulate:a", 1.0, 0.16)
 	return page
 
 
-## counts: Dictionary with "scans" and "recordings"; `resume` is only valid while a scan is open.
-func show_home(actions: Dictionary, counts: Dictionary, resume: Callable) -> int:
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 24)
-	var row := HBoxContainer.new()
-	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	row.add_theme_constant_override("separation", 24)
-	column.add_child(row)
+## The back gesture of the headset. False if there is nothing to go back to.
+func go_back() -> bool:
+	if not _back_action.is_valid():
+		return false
+	_back_action.call()
+	return true
 
-	var big := VBoxContainer.new()
-	big.alignment = BoxContainer.ALIGNMENT_CENTER
-	big.add_theme_constant_override("separation", 18)
-	big.add_child(_icon("camera", 130, ACCENT))
-	big.add_child(label("Record a room", 44))
-	big.add_child(label("Walk slowly through the room. Photos are taken on their own whenever there is something new to see.", 27, MUTED))
-	row.add_child(_card(big, actions.record, 0))
 
-	var side := VBoxContainer.new()
-	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	side.add_theme_constant_override("separation", 24)
-	row.add_child(side)
-	for c: Button in [
-			_row_card("cube", "View scans", "%d on this headset" % counts.scans, actions.scans, 0),
-			_row_card("film", "Recordings", "%d not computed yet" % counts.recordings, actions.recordings, 0),
-			_row_card("folder", "Open file", "Storage or USB stick", actions.file, 0)]:
-		c.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		side.add_child(c)
+# --- pages ----------------------------------------------------------------------------------
+
+
+## `latest` holds what show_grid takes; `resume` is only valid while a scan is open.
+func show_home(record: Callable, latest: Array, file: Callable, resume := Callable()) -> int:
+	var words := _column(14, [label("Turn a room into a hologram", 34, TEXT, 700),
+			label("Walk through it once with the headset. The PC computes the scan, and you can step into it in full size.", 24, Color(TEXT, 0.72))])
+	words.alignment = BoxContainer.ALIGNMENT_CENTER
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var go := _row(16, [button("Record a room", record, true)])
 	if resume.is_valid():
-		column.add_child(button("Back to the scan", resume, true))
-	return _start("HoloFlat", column)
+		go.add_child(button("Back to the scan", resume))
+	var space := Control.new()
+	space.custom_minimum_size.y = 6
+	words.add_child(space)
+	words.add_child(go)
+	var art := _icon("hero", 0, Color.WHITE)
+	art.custom_minimum_size = Vector2(230 if resume.is_valid() else 300, 250)
+	var hero := PanelContainer.new()
+	hero.add_theme_stylebox_override("panel", _glow())
+	hero.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	hero.add_child(_row(8, [words, art]))
 
-
-## `items` holds [title, subtitle, Callable]; `tabs` holds [text, selected, Callable].
-func show_list(title: String, items: Array, empty: String, back: Callable, tabs := []) -> int:
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 24)
-	if not tabs.is_empty():
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 16)
-		for t: Array in tabs:
-			var b := button(t[0], t[2], t[1])
-			b.custom_minimum_size.y = 76
-			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			row.add_child(b)
-		column.add_child(row)
-	if items.is_empty():
-		var l := label(empty, 32, MUTED)
-		l.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var head := _row(16, [_line("Latest", 26, TEXT, 600)])
+	head.get_child(0).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.get_child(0).size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var open := button("Open file", file)
+	open.custom_minimum_size = Vector2(150, 56)
+	open.add_theme_font_size_override("font_size", 21)
+	_style(open, SURFACE, SURFACE_HOVER, 28)
+	head.add_child(open)
+	var column := _column(20, [hero, head])
+	if latest.is_empty():
+		var l := label("Your recordings and scans will appear here.", 24, MUTED)
+		l.custom_minimum_size.y = 120
 		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		column.add_child(l)
+	else:
+		column.add_child(_grid(latest.slice(0, COLUMNS), 118))
+	select("home")
+	return _start("Home", column)
+
+
+## The background of the big card on the first page.
+static func _glow() -> StyleBoxTexture:
+	var g := Gradient.new()
+	g.set_color(0, Color("123c46"))
+	g.set_color(1, Color("1c1d3f"))
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.width = 256
+	t.height = 128
+	t.fill_to = Vector2(1, 1)
+	# Drawn once with round corners, as a style box cannot cut a gradient.
+	var image := t.get_image()
+	image.resize(1024, 512)
+	image.convert(Image.FORMAT_RGBA8)
+	var r := 36.0
+	for i in int(r):
+		for k in int(r):
+			var a := clampf(r + 0.5 - Vector2(r, r).distance_to(Vector2(i + 0.5, k + 0.5)), 0.0, 1.0)
+			for at: Vector2i in [Vector2i(i, k), Vector2i(1023 - i, k), Vector2i(i, 511 - k), Vector2i(1023 - i, 511 - k)]:
+				image.set_pixelv(at, Color(image.get_pixelv(at), a))
+	var s := StyleBoxTexture.new()
+	s.texture = ImageTexture.create_from_image(image)
+	s.set_texture_margin_all(r)
+	s.content_margin_left = 40
+	s.content_margin_right = 20
+	s.content_margin_top = 12
+	s.content_margin_bottom = 12
+	return s
+
+
+## Cards with pictures. `items` holds [title, subtitle, Callable, photo or "", icon].
+static func _grid(items: Array, height: int) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = COLUMNS
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 18)
+	grid.add_theme_constant_override("v_separation", 18)
+	for i: Array in items:
+		var words := _column(2, [_line(i[0], 23, TEXT, 600), _line(i[1], 19, MUTED)])
+		var card := _card(_column(12, [_picture(i[3], i[4], Vector2(200, height)), words]), i[2], 12, 28)
+		grid.add_child(card)
+	for i in range(items.size(), COLUMNS): # a single card must not become as wide as the page
+		var none := Control.new()
+		none.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.add_child(none)
+	return grid
+
+
+## `items` as in _grid; `tabs` holds [text, selected, Callable]; `empty` is [text, button text, Callable].
+func show_grid(section: String, items: Array, empty: Array, tabs := []) -> int:
+	var column := _column(24)
+	if not tabs.is_empty():
+		var bar := PanelContainer.new()
+		bar.add_theme_stylebox_override("panel", box(RAIL, 36, 6, LINE))
+		bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		var row := _row(6)
+		bar.add_child(row)
+		for t: Array in tabs:
+			var b := button(t[0], t[2])
+			b.custom_minimum_size = Vector2(220, 58)
+			b.add_theme_font_size_override("font_size", 23)
+			_style(b, SURFACE_HOVER if t[1] else Color.TRANSPARENT, SURFACE_HOVER, 29, Color.TRANSPARENT, Color.TRANSPARENT)
+			_text_colors(b, TEXT if t[1] else MUTED, TEXT)
+			row.add_child(b)
+		column.add_child(bar)
+	if items.is_empty():
+		var l := label(empty[0], 26, MUTED)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var badge := _badge(SECTION_ICONS[section], 104, ACCENT)
+		badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var middle := _column(26, [badge, l])
+		middle.alignment = BoxContainer.ALIGNMENT_CENTER
+		middle.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		if empty.size() > 1:
+			middle.add_child(_buttons([[empty[1], empty[2]]]))
+		column.add_child(middle)
 	else:
 		var scroll := ScrollContainer.new()
 		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		var list := VBoxContainer.new()
-		list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		list.add_theme_constant_override("separation", 16)
-		for i: Array in items:
-			list.add_child(_row_card("", i[0], i[1], i[2], 116))
-		var inset := MarginContainer.new() # keeps the rows clear of the scroll bar
-		inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		inset.add_theme_constant_override("margin_right", 20)
-		inset.add_child(list)
-		scroll.add_child(inset)
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER # there is the stick, the wheel and dragging
+		scroll.add_child(_grid(items, 170))
 		column.add_child(scroll)
-	return _start(title, column, back)
+	select(section)
+	return _start(SECTIONS[section], column)
+
+
+## What to do in the room, before the recording starts. `spots` explains the dots: [colour, text].
+func show_guide(tips: Array, spots: Array, buttons: Array, back: Callable) -> int:
+	var row := _row(18)
+	for t: Array in tips:
+		var p := PanelContainer.new()
+		p.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
+		p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		p.add_child(_column(16, [_badge(t[0], 72, ACCENT), label(t[1], 25, TEXT, 600), label(t[2], 21, MUTED)]))
+		row.add_child(p)
+	var legend := PanelContainer.new()
+	legend.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
+	var lines := _column(14, [_line("The dots in the room show what is missing", 25, TEXT, 600)])
+	for s: Array in spots:
+		var dot := Panel.new()
+		dot.custom_minimum_size = Vector2(22, 22)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		dot.add_theme_stylebox_override("panel", box(s[0], 11))
+		var l := _line(s[1], 21, MUTED)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lines.add_child(_row(16, [dot, l]))
+	legend.add_child(lines)
+	var column := _column(20, [row, legend, _buttons(buttons)])
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	select("home")
+	return _start("Record a room", column, back)
 
 
 ## `buttons` holds [text, Callable]; the first one is the recommended choice.
-func show_message(title: String, text: String, buttons: Array, back := Callable()) -> int:
-	var column := VBoxContainer.new()
-	column.alignment = BoxContainer.ALIGNMENT_CENTER
-	column.add_theme_constant_override("separation", 40)
-	var l := label(text, 34)
+func show_message(title: String, text: String, buttons: Array, back := Callable(), icon := "", photo := "") -> int:
+	var l := label(text, 27, MUTED if icon != "" or photo != "" else TEXT)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var column := _column(32)
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	var p: Control
+	if photo != "":
+		p = _picture(photo, "film", Vector2(600, 362) if _flat_window else Vector2(640, 420))
+		p.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		column.add_child(p)
+	elif icon != "":
+		var badge := _badge(icon, 116, ACCENT)
+		badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		column.add_child(badge)
 	column.add_child(l)
-	column.add_child(_button_row(buttons))
-	return _start(title, column, back)
+	column.add_child(_buttons(buttons))
+	_start(title, column, back)
+	if p and _stereo:
+		_show_stereo(photo, p, page)
+	elif p and window_stereo:
+		_show_again = _show_stereo_in_window.bind(photo, p, page)
+		_show_again.call_deferred() # the page gets its layout first
+	return page
 
 
-func _button_row(buttons: Array) -> HBoxContainer:
-	var row := HBoxContainer.new()
+## Puts the photo in 3D over the flat one as soon as it is loaded.
+func _show_stereo(photo: String, area: Control, for_page: int) -> void:
+	var id := get_instance_id()
+	var aspect := area.custom_minimum_size.x / area.custom_minimum_size.y
+	_in_background(func() -> void:
+		var view := StereoPhoto.read(photo, aspect)
+		(func() -> void:
+			if is_instance_id_valid(id) and page == for_page and not view.is_empty():
+				_stereo.present(view, area.get_global_rect(), PIXELS, WIDTH)).call_deferred())
+
+
+func _show_stereo_in_window(photo: String, area: Control, for_page: int) -> void:
+	if page != for_page:
+		return
+	var view := StereoPhoto.find(photo, area.size.x / area.size.y)
+	if view.is_empty():
+		return
+	var to_pixels := area.get_viewport().get_final_transform() * area.get_global_transform_with_canvas()
+	var r := to_pixels * Rect2(Vector2.ZERO, area.size)
+	var corners := PackedFloat32Array()
+	for p in StereoPhoto.corners(view, view.half):
+		corners.append_array([p.x, p.y])
+	window_stereo.showStereo(photo, StereoPhoto.other(photo), corners,
+			PackedInt32Array([roundi(r.position.x), roundi(r.position.y), roundi(r.size.x), roundi(r.size.y)]),
+			20.0 * to_pixels.get_scale().x)
+
+
+static func _buttons(buttons: Array) -> HBoxContainer:
+	var row := _row(18)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 24)
 	for i in buttons.size():
 		row.add_child(button(buttons[i][0], buttons[i][1], i == 0))
 	return row
 
 
 func show_progress(title: String, text: String, buttons := []) -> int:
-	var column := VBoxContainer.new()
-	column.alignment = BoxContainer.ALIGNMENT_CENTER
-	column.add_theme_constant_override("separation", 40)
-	var l := label(text, 34)
+	var number := label("", 92, TEXT, 650)
+	number.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var l := label(text, 26, MUTED)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	column.add_child(l)
 	var bar := ProgressBar.new()
-	bar.custom_minimum_size = Vector2(0, 22)
+	bar.custom_minimum_size = Vector2(560, 14)
+	bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	bar.show_percentage = false
 	bar.max_value = 1.0
 	bar.step = 0.001
-	bar.add_theme_stylebox_override("background", box(SURFACE, 11))
-	bar.add_theme_stylebox_override("fill", box(ACCENT, 11))
-	column.add_child(bar)
+	bar.add_theme_stylebox_override("background", box(SURFACE_HOVER, 7))
+	bar.add_theme_stylebox_override("fill", box(ACCENT, 7))
+	var column := _column(26, [number, bar, l])
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	if not buttons.is_empty():
-		column.add_child(_button_row(buttons))
+		var row := _buttons(buttons)
+		for b: Button in row.get_children(): # nothing here is what one should press
+			_style(b, SURFACE, SURFACE_HOVER, 40, LINE, LINE_HOVER, 32)
+			_text_colors(b, TEXT)
+		column.add_child(row)
 	var n := _start(title, column)
 	_bar = bar
 	_bar_text = l
+	_bar_number = number
 	set_progress(text, -1.0)
 	return n
 
@@ -363,6 +710,8 @@ func show_progress(title: String, text: String, buttons := []) -> int:
 func set_progress(text: String, fraction: float) -> void:
 	if _bar:
 		_bar_text.text = text
+		_bar_number.text = "%d%%" % int(fraction * 100.0)
+		_bar_number.visible = fraction >= 0.0
 		_bar.indeterminate = fraction < 0.0
 		_bar.value = maxf(0.0, fraction)
 
@@ -370,33 +719,24 @@ func set_progress(text: String, fraction: float) -> void:
 ## Digits only: `done` gets the text once `complete` accepts it and the person confirms.
 func show_keypad(title: String, hint: String, value: String, length: int, dot: bool, confirm: String,
 		complete: Callable, done: Callable, back: Callable) -> int:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 48)
-	var left := VBoxContainer.new()
-	left.alignment = BoxContainer.ALIGNMENT_CENTER
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left.add_theme_constant_override("separation", 32)
-	row.add_child(left)
-	left.add_child(label(hint, 29, MUTED))
-	var field := PanelContainer.new()
-	field.add_theme_stylebox_override("panel", box(SURFACE, 24, 24))
-	var shown := label("", 50)
-	shown.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var shown := _line("", 46, TEXT, 600)
 	shown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var field := PanelContainer.new()
+	field.add_theme_stylebox_override("panel", box(RAIL, 24, 22, LINE_HOVER))
 	field.add_child(shown)
-	left.add_child(field)
 	var text := [value] # an array, because lambdas copy plain values
 	var ok := button(confirm, func() -> void: done.call(text[0]), true)
-	left.add_child(ok)
+	var left := _column(26, [label(hint, 25, MUTED), field, ok])
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var refresh := func() -> void:
 		shown.text = text[0] if text[0] != "" else " "
 		ok.disabled = not complete.call(text[0])
 	var grid := GridContainer.new()
 	grid.columns = 3
 	grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	grid.add_theme_constant_override("h_separation", 16)
-	grid.add_theme_constant_override("v_separation", 16)
-	row.add_child(grid)
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
 	for k: String in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "." if dot else "", "0", "erase"]:
 		var b := button("" if k == "erase" else k, func() -> void:
 			if k == "erase":
@@ -404,8 +744,9 @@ func show_keypad(title: String, hint: String, value: String, length: int, dot: b
 			elif text[0].length() < length:
 				text[0] += k
 			refresh.call())
-		b.custom_minimum_size = Vector2(128, 116)
-		b.add_theme_font_size_override("font_size", 42)
+		b.custom_minimum_size = Vector2(118, 104)
+		b.add_theme_font_size_override("font_size", 36)
+		_style(b, SURFACE, SURFACE_HOVER, 28)
 		if k == "erase":
 			b.icon = load("res://icons/erase.svg")
 			b.expand_icon = true
@@ -414,10 +755,10 @@ func show_keypad(title: String, hint: String, value: String, length: int, dot: b
 			b.modulate.a = 0.0
 		grid.add_child(b)
 	refresh.call()
-	return _start(title, row, back)
+	return _start(title, _row(44, [left, grid]), back)
 
 
-# --- the window in the room ---------------------------------------------------------------
+# --- the panel in the room ------------------------------------------------------------------
 
 
 func is_open() -> bool:
@@ -425,12 +766,15 @@ func is_open() -> bool:
 
 
 func open(head: Transform3D) -> void:
-	if not visible or global_position.distance_to(head.origin) > LOST_DISTANCE:
+	if not _flat_window and (not visible or global_position.distance_to(head.origin) > LOST_DISTANCE):
 		place(head)
 	visible = true
 
 
+## A window always shows its page.
 func close() -> void:
+	if _flat_window:
+		return
 	visible = false
 	_grabbed = false
 	_following = false

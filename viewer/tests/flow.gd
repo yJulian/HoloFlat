@@ -1,6 +1,7 @@
 extends Node
 ## Clicks through the headset app on the desktop, against a running PC program:
 ## godot --path viewer res://tests/flow.tscn -- --headset-ui --server <url> --code <code> --out <folder>
+## With --window-ui instead of --headset-ui it tests the app as a 2D window.
 ## Expects a recording of more than 200 files in user://recordings and removes nothing.
 
 const MAIN := preload("res://main.tscn")
@@ -22,12 +23,15 @@ func _ready() -> void:
 	folder = args[args.find("--out") + 1]
 	main = MAIN.instantiate()
 	add_child(main)
+	if args.has("--window-ui"):
+		await window(server, code)
+		return
 	await wait_for("Record a room")
 	await until(func() -> bool: return not main.link._finding) # the search at the start
 	main.link.key = ""
 	main.link.url = server
 	main.link._lan = server
-	await click("View scans")
+	await click("Scans")
 	await click("On the PC")
 	await wait_for("Pair with PC")
 	for c in "999999":
@@ -57,7 +61,7 @@ func _ready() -> void:
 	await click("Main menu")
 	await click("Recordings")
 	await shot("recordings")
-	await click(main.recordings()[0].title)
+	await click(main.nice_title(main.recordings()[0].title))
 	await click("Compute on the PC")
 	await wait_for("Continue in background")
 	await shot("computing")
@@ -72,7 +76,129 @@ func _ready() -> void:
 	check(main.recordings()[0].computed, "recording marked as computed")
 	await click("Back to the scan")
 	check(main.cloud.visible and not main.ui.is_open(), "back in the scan")
+	await too_short()
 	await live_upload(server)
+	get_tree().quit(int(failed))
+
+
+## Finishing after a few photos asks instead of throwing them away.
+func too_short() -> void:
+	var r: Recorder = main.recorder
+	r.set_process(false) # there are no cameras here
+	r.running = true
+	r.images = 4
+	main._on_button("by_button", main.right_hand)
+	await wait_for("Not enough photos yet")
+	await shot("too_short")
+	check(r.running and r.paused, "the recording only waits")
+	await click("Keep recording")
+	check(r.running and not r.paused and not main.ui.is_open(), "and goes on")
+	main._on_button("by_button", main.right_hand)
+	await wait_for("Not enough photos yet")
+	main._on_button("by_button", main.right_hand)
+	check(r.running and not r.paused and not main.ui.is_open(), "the same button goes on as well")
+	r.running = false
+	main.recorded_page(main.recordings()[0].folder, 84, 0.784)
+	main.ui.open(main.camera.global_transform)
+	await wait_for("84 photos, 78%")
+	await until(func() -> bool: return main.ui._stereo.visible)
+	await shot("recorded")
+	main.main_menu()
+	check(not main.ui._stereo.visible, "the 3D photo goes with its page")
+
+
+## The same app as a 2D window: it only prepares and hands over to the room.
+## Stands in for StereoWindow.kt.
+class FakeStereo:
+	var area := PackedInt32Array()
+	var hidden := 0
+
+	func showStereo(_left: String, _right: String, _corners: PackedFloat32Array, where: PackedInt32Array, _radius: float) -> void:
+		area = where
+
+	func hideStereo() -> void:
+		hidden += 1
+
+
+## A recording of one photo for each eye, 6 cm apart. Returns the left one.
+func photo_pair(photo: String) -> String:
+	var folder := OS.get_cache_dir() + "/holoflat-pair"
+	DirAccess.make_dir_recursive_absolute(folder + "/images")
+	var lines := FileAccess.open(folder + "/frames.jsonl", FileAccess.WRITE)
+	for eye: String in ["left", "right"]:
+		var name_ := "images/000001_%s.jpg" % eye
+		DirAccess.copy_absolute(photo, folder + "/" + name_)
+		lines.store_line(JSON.stringify({ "type": "image", "file": name_, "w": 100, "h": 100, "fx": 70, "fy": 70, "cx": 50, "cy": 50,
+				"pos": [0.06 if eye == "right" else 0.0, 0, 0], "rot": [0, 0, 0, 1] }))
+	return folder + "/images/000001_left.jpg"
+
+
+func window(server: String, code: String) -> void:
+	await wait_for("Record a room")
+	check(main.in_window and not main.in_vr, "starts as a window")
+	await until(func() -> bool: return not main.link._finding)
+	main.link.key = ""
+	main.link.url = server
+	main.link._lan = server
+	await shot("window_home")
+	await click("Record a room")
+	await wait_for("Several angles")
+	main.with_pc(main._record.bind(true), main._record.bind(false)) # what comes after the permissions
+	await wait_for("Pair with PC")
+	for c in code:
+		await click(c)
+	await click("Pair")
+	await until(func() -> bool: return not main.switched.is_empty())
+	check(main.switched == [true, { "do": "record", "live": true }], "recording moves to the room: %s" % [main.switched])
+	var r: Dictionary = main.recordings()[0]
+	main.carry_on({ "do": "recordings" })
+	await wait_for(main.nice_title(r.title))
+	await click(main.nice_title(r.title))
+	await wait_for("View in 3D")
+	await shot("window_recording")
+	main.switched = []
+	await click("View in 3D")
+	await until(func() -> bool: return not main.switched.is_empty())
+	check(main.switched == [true, { "do": "look", "folder": r.folder }], "the 3D photo opens in the room")
+	main.switched = []
+	var stereo := FakeStereo.new()
+	main.ui.window_stereo = stereo
+	main.carry_on({ "do": "recordings" })
+	await wait_for(main.nice_title(r.title))
+	await click(main.nice_title(r.title))
+	await wait_for("Delete")
+	check(find_text("View in 3D") == null and stereo.area.is_empty(), "no need for the room, and no 3D without a second photo")
+	main.ui.show_message("3D", "", [["OK", main.main_menu]], Callable(), "", photo_pair(r.photo))
+	await until(func() -> bool: return not stereo.area.is_empty())
+	if stereo.area.size() == 4:
+		check(stereo.area[2] > 200 and absf(float(stereo.area[2]) / stereo.area[3] - 600.0 / 362.0) < 0.02,
+				"the window shows the photo in 3D itself: %s" % stereo.area)
+	else:
+		check(false, "the window shows the photo in 3D itself")
+	var before := stereo.hidden
+	await click("OK")
+	check(stereo.hidden == before + 1, "and takes it away with its page")
+	main.ui.window_stereo = null
+	main.carry_on({ "do": "compute", "folder": r.folder }) # chosen in the room
+	var t := Time.get_ticks_msec()
+	while find_text("Open the scan") == null and Time.get_ticks_msec() - t < 90000:
+		await get_tree().process_frame
+	check(main.switched.is_empty(), "stays a window while computing")
+	await shot("window_ready")
+	await click("Open the scan")
+	await until(func() -> bool: return not main.switched.is_empty())
+	check(main.switched[0] and main.switched[1].do == "open" and FileAccess.file_exists(main.switched[1].path), "the scan opens in the room")
+	check(main.cloud == null, "nothing is loaded in the window")
+	main.carry_on({ "do": "scans" })
+	await wait_for("On this headset")
+	await shot("window_scans")
+	check(main.ui.go_back() == false, "nothing to go back to on a main page")
+	await click("Recordings")
+	await click(main.nice_title(r.title))
+	await wait_for("View in 3D")
+	check(main.ui.go_back(), "back gesture")
+	await click("Home")
+	await wait_for("Turn a room into a hologram")
 	get_tree().quit(int(failed))
 
 
@@ -143,7 +269,7 @@ func until(done: Callable) -> void:
 
 
 func find_text(text: String) -> Control:
-	for c: Control in main.ui._view.find_children("*", "Control", true, false):
+	for c: Control in main.ui._frame.find_children("*", "Control", true, false):
 		if (c is Label or c is Button) and c.is_visible_in_tree() and c.text.contains(text):
 			return c
 		if text == "erase" and c is Button and c.icon and c.icon.resource_path.ends_with("erase.svg"):
@@ -159,22 +285,35 @@ func wait_for(text: String) -> void:
 	await get_tree().process_frame
 
 
-func click(text: String, quiet := false) -> void:
-	await get_tree().process_frame
-	await get_tree().process_frame
+func find_button(text: String, quiet: bool) -> Control:
 	var best: Control = null
-	for c: Control in main.ui._view.find_children("*", "Control", true, false):
+	for c: Control in main.ui._frame.find_children("*", "Control", true, false):
 		if c is Button and not c.disabled and c.is_visible_in_tree():
 			var own: bool = c.text == text or (quiet and c.text.contains(text))
 			var icon: bool = text == "erase" and c.icon != null and c.icon.resource_path.ends_with("erase.svg")
 			var inner := c.find_children("*", "Label", true, false).any(func(l: Label) -> bool: return l.text == text)
 			if own or icon or inner:
 				best = c
+	return best
+
+
+func click(text: String, quiet := false) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var t := Time.get_ticks_msec()
+	var best := find_button(text, quiet)
+	while best == null and text != "erase" and Time.get_ticks_msec() - t < 2000: # a page may still be on its way
+		await get_tree().process_frame
+		best = find_button(text, quiet)
 	if best == null:
 		if text != "erase":
 			check(false, "button \"%s\" is missing" % text)
 		return
 	if DisplayServer.get_name() == "headless": # no mouse there
+		best.pressed.emit()
+		await get_tree().process_frame
+		return
+	if main.in_window:
 		best.pressed.emit()
 		await get_tree().process_frame
 		return

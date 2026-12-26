@@ -664,7 +664,8 @@ func _show_stereo_in_window(photo: String, area: Control, for_page: int) -> void
 	var corners := PackedFloat32Array()
 	for p in StereoPhoto.corners(view, view.half):
 		corners.append_array([p.x, p.y])
-	window_stereo.showStereo(photo, StereoPhoto.other(photo), corners,
+	# Android knows nothing of user://
+	window_stereo.showStereo(ProjectSettings.globalize_path(photo), ProjectSettings.globalize_path(StereoPhoto.other(photo)), corners,
 			PackedInt32Array([roundi(r.position.x), roundi(r.position.y), roundi(r.size.x), roundi(r.size.y)]),
 			20.0 * to_pixels.get_scale().x)
 

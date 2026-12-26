@@ -97,12 +97,29 @@ func too_short() -> void:
 	await wait_for("Not enough photos yet")
 	main._on_button("by_button", main.right_hand)
 	check(r.running and not r.paused and not main.ui.is_open(), "the same button goes on as well")
+	r.images = 90
+	r.depths = 45
+	r.coverage._share = 0.28
+	main._on_button("by_button", main.right_hand)
+	await wait_for("Only 28% finished")
+	await shot("unfinished")
+	check(find_text("Finish anyway") != null and find_text("Discard") == null, "a recording with gaps can still be finished")
+	await click("Keep recording")
+	check(r.running and not r.paused and not main.ui.is_open(), "or go on")
+	r.coverage._share = 0.0
+	r.depths = 0
 	r.running = false
 	main.recorded_page(main.recordings()[0].folder, 84, 0.784)
 	main.ui.open(main.camera.global_transform)
 	await wait_for("84 photos, 78%")
 	await until(func() -> bool: return main.ui._stereo.visible)
 	await shot("recorded")
+	check(find_text("It was quite dark") == null, "nothing about light in a bright room")
+	r._measure_light(2000, 0.009)
+	main.recorded_page(main.recordings()[0].folder, 84, 0.784)
+	await wait_for("It was quite dark")
+	await shot("recorded_dark")
+	r._measured = 0
 	main.main_menu()
 	check(not main.ui._stereo.visible, "the 3D photo goes with its page")
 
@@ -113,8 +130,11 @@ class FakeStereo:
 	var area := PackedInt32Array()
 	var hidden := 0
 
-	func showStereo(_left: String, _right: String, _corners: PackedFloat32Array, where: PackedInt32Array, _radius: float) -> void:
+	var files := ["", ""]
+
+	func showStereo(left: String, right: String, _corners: PackedFloat32Array, where: PackedInt32Array, _radius: float) -> void:
 		area = where
+		files = [left, right]
 
 	func hideStereo() -> void:
 		hidden += 1
@@ -122,7 +142,7 @@ class FakeStereo:
 
 ## A recording of one photo for each eye, 6 cm apart. Returns the left one.
 func photo_pair(photo: String) -> String:
-	var folder := OS.get_cache_dir() + "/holoflat-pair"
+	var folder := "user://test-pair" # like a recording of the app
 	DirAccess.make_dir_recursive_absolute(folder + "/images")
 	var lines := FileAccess.open(folder + "/frames.jsonl", FileAccess.WRITE)
 	for eye: String in ["left", "right"]:
@@ -173,6 +193,8 @@ func window(server: String, code: String) -> void:
 	if stereo.area.size() == 4:
 		check(stereo.area[2] > 200 and absf(float(stereo.area[2]) / stereo.area[3] - 600.0 / 362.0) < 0.02,
 				"the window shows the photo in 3D itself: %s" % stereo.area)
+		check(stereo.files.all(func(f: String) -> bool: return f.is_absolute_path() and not f.contains("://") and FileAccess.file_exists(f)),
+				"with paths that Android understands: %s" % stereo.files[0])
 	else:
 		check(false, "the window shows the photo in 3D itself")
 	var before := stereo.hidden

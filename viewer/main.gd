@@ -5,11 +5,13 @@ extends Node3D
 ## Desktop: godot --path viewer -- <file.holo>
 ##          godot --path viewer -- --server http://PC:47110 --code <pairing code>
 ##          godot --path viewer -- --scans <folder>
-## Normally started with "holoflat view". WASD and right mouse button to move, left click to teleport.
+## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
+## WASD and right mouse button to move, left click to teleport.
 
 const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const BUDGET_DESKTOP := 1_000_000
 const EYE_HEIGHT := 1.6
+const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const MONTHS: Array[String] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
@@ -150,6 +152,12 @@ func _ready() -> void:
 			"--look": shot_look = Vector2(value.get_slice(",", 0).to_float(), value.get_slice(",", 1).to_float()); i += 1
 			_: file = args[i]
 		i += 1
+	if ui == null and OS.has_feature("template"): # HoloFlat-Viewer.exe, perhaps on a PC without the PC program
+		var here := OS.get_executable_path().get_base_dir()
+		if scans == "" and scan_among(DirAccess.get_files_at(here)) != "":
+			scans = here
+		if file == "":
+			file = scan_among(OS.get_cmdline_args())
 	if ui == null:
 		library = Library.new()
 		add_child(library)
@@ -168,6 +176,14 @@ func _ready() -> void:
 			if in_vr and task.get("do", "") != "record": # the head pose arrives a moment after the start
 				await get_tree().create_timer(1.0).timeout
 			carry_on(task)
+
+
+## A file that was dropped on the icon of the program or opened with it comes without "--" before it.
+static func scan_among(args: PackedStringArray) -> String:
+	for a in args:
+		if not a.begins_with("-") and a.get_extension().to_lower() == "holo":
+			return a
+	return ""
 
 
 func _notification(what: int) -> void:
@@ -682,21 +698,28 @@ func _record(with_live: bool) -> void:
 
 
 func _finish_recording() -> void:
-	if recorder.images < 10 or recorder.depths < 5:
-		_ask_to_go_on()
-		return
+	var share: float = recorder.coverage.share()
+	if recorder.images < 10: # never gives a scan
+		_ask_to_go_on("Not enough photos yet", "%d photos so far. A scan needs 1 to 2 minutes of walking through the room." % recorder.images,
+				["Discard", _discard_recording])
+	elif recorder.depths > 0 and share < ENOUGH_SHARE:
+		_ask_to_go_on("Only %d%% finished" % int(share * 100.0),
+				"The scan will be blurred where dots are left. Look at them from two or three places.", ["Finish anyway", _finish_now])
+	else:
+		_finish_now()
+
+
+func _finish_now() -> void:
 	var share: float = recorder.coverage.share()
 	await _end_recording()
 	# What is not on the PC yet is sent when the scan is computed.
-	recorded_page(recorder.folder, recorder.images, share)
+	recorded_page(recorder.folder, recorder.images, share if recorder.depths > 0 else -1.0)
 
 
-## So few photos never give a scan, so only going on or throwing them away make sense.
-func _ask_to_go_on() -> void:
+func _ask_to_go_on(title: String, text: String, otherwise: Array) -> void:
 	recorder.pause(true)
 	hud.visible = false
-	ui.show_message("Not enough photos yet", "%d photos so far. A scan needs 1 to 2 minutes of walking through the room." % recorder.images,
-			[["Keep recording", _go_on], ["Discard", _discard_recording]], _go_on, "film")
+	ui.show_message(title, text, [["Keep recording", _go_on], otherwise], _go_on, "film")
 	ui.select("")
 	ui.open(camera.global_transform)
 
@@ -724,12 +747,18 @@ func _end_recording() -> void:
 	ui.place(camera.global_transform)
 
 
+## `share` is below 0 if there was no depth to tell.
 func recorded_page(folder: String, photos: int, share: float) -> void:
 	var photo := ""
 	for r: Dictionary in recordings():
 		if r.folder == folder:
 			photo = r.photo
-	ui.show_message("Recording finished", "%d photos, %d%% of what was seen is finished" % [photos, int(share * 100.0)], [
+	var text := "%d photos, %d%% of what was seen is finished" % [photos, int(share * 100.0)]
+	if share < 0.0:
+		text = "%d photos, but no depth data. The scan will be worse than usual." % photos
+	if recorder.is_dark():
+		text += "\nIt was quite dark. More light makes the next scan better."
+	ui.show_message("Recording finished", text, [
 		["Compute on the PC", compute.bind(folder)], ["Record again", start_recording], ["Later", main_menu]], main_menu, "", photo)
 	ui.select("" if hybrid else "recordings") # the other pages are in the window
 

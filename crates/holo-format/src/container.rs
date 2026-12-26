@@ -54,6 +54,15 @@ pub struct Manifest {
     /// Floor points the viewer may teleport to. Empty means unknown.
     pub walkable: Vec<[f32; 3]>,
     pub chunks: Vec<ChunkInfo>,
+    /// The same scan with fewer splats, for devices that cannot draw all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lite: Option<Lite>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Lite {
+    pub splat_count: u64,
+    pub chunks: Vec<ChunkInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +75,8 @@ pub struct WriteOptions {
     pub walk_cell: f32,
     pub walkable: Vec<[f32; 3]>,
     pub chunk_size: f32,
+    /// Empty if every device can draw the whole scan.
+    pub lite: Vec<Splat>,
 }
 
 impl Default for WriteOptions {
@@ -79,34 +90,42 @@ impl Default for WriteOptions {
             walk_cell: 0.25,
             walkable: Vec::new(),
             chunk_size: 2.0,
+            lite: Vec::new(),
         }
     }
 }
 
-pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) -> Result<Manifest> {
-    ensure!(!splats.is_empty(), "the scan contains no splats");
-    ensure!(splats.iter().all(Splat::is_finite), "the scan contains invalid splats");
-    ensure!(opt.chunk_size > 0.0, "chunk size must be positive");
-
+fn encode(splats: &[Splat], folder: &str, size: f32) -> (Vec<ChunkInfo>, Vec<Vec<u8>>) {
     let mut cells: BTreeMap<[i32; 3], Vec<Splat>> = BTreeMap::new();
     for s in splats {
-        let key = (s.position / opt.chunk_size).floor().as_ivec3().to_array();
-        cells.entry(key).or_default().push(*s);
+        cells.entry((s.position / size).floor().as_ivec3().to_array()).or_default().push(*s);
     }
-    let mut chunks = Vec::new();
-    let mut blobs = Vec::new();
-    for (i, mut list) in cells.into_values().enumerate() {
+    let list = cells.into_values().enumerate().map(|(i, mut list)| {
         // Most important first: every prefix of a chunk is a usable lower level of detail.
         list.sort_by(|a, b| b.importance().total_cmp(&a.importance()));
         let (lo, hi) = chunk::bounds(&list);
-        chunks.push(ChunkInfo {
-            file: format!("splats/{i:05}.hsp"),
+        let info = ChunkInfo {
+            file: format!("{folder}/{i:05}.hsp"),
             count: list.len() as u32,
             min: lo.to_array(),
             max: hi.to_array(),
-        });
-        blobs.push(chunk::encode(&list));
-    }
+        };
+        (info, chunk::encode(&list))
+    });
+    list.unzip()
+}
+
+pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) -> Result<Manifest> {
+    ensure!(!splats.is_empty(), "the scan contains no splats");
+    ensure!(splats.iter().chain(&opt.lite).all(Splat::is_finite), "the scan contains invalid splats");
+    ensure!(opt.chunk_size > 0.0, "chunk size must be positive");
+
+    let (chunks, mut blobs) = encode(splats, "splats", opt.chunk_size);
+    let lite = (!opt.lite.is_empty()).then(|| {
+        let (chunks, more) = encode(&opt.lite, "lite", opt.chunk_size);
+        blobs.extend(more);
+        Lite { splat_count: opt.lite.len() as u64, chunks }
+    });
     let (lo, hi) = chunk::bounds(splats);
     let manifest = Manifest {
         format: "holoflat".into(),
@@ -122,6 +141,7 @@ pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) 
         walk_cell: opt.walk_cell,
         walkable: opt.walkable.clone(),
         chunks,
+        lite,
     };
 
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -130,7 +150,8 @@ pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) 
     zip.write_all(MIMETYPE.as_bytes())?;
     zip.start_file("manifest.json", stored)?;
     zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-    for (info, blob) in manifest.chunks.iter().zip(&blobs) {
+    let infos = manifest.chunks.iter().chain(manifest.lite.iter().flat_map(|l| &l.chunks));
+    for (info, blob) in infos.zip(&blobs) {
         zip.start_file(info.file.as_str(), stored)?;
         zip.write_all(blob)?;
     }
@@ -157,17 +178,25 @@ pub fn read_manifest(input: impl Read + Seek) -> Result<Manifest> {
     manifest_of(&mut ZipArchive::new(input)?)
 }
 
+fn level<R: Read + Seek>(zip: &mut ZipArchive<R>, chunks: &[ChunkInfo], count: u64) -> Result<Vec<Splat>> {
+    let mut all = Vec::new();
+    for c in chunks {
+        let part = chunk::decode(&entry(zip, &c.file, MAX_CHUNK)?)?;
+        ensure!(part.len() == c.count as usize, "{} is incomplete", c.file);
+        all.extend(part);
+    }
+    ensure!(all.len() as u64 == count, "splat count does not match the manifest");
+    Ok(all)
+}
+
 /// Reads and checks everything (ZIP checksums included).
 pub fn read_splats(input: impl Read + Seek) -> Result<(Manifest, Vec<Splat>)> {
     let mut zip = ZipArchive::new(input)?;
     let m = manifest_of(&mut zip)?;
-    let mut all = Vec::new();
-    for c in &m.chunks {
-        let part = chunk::decode(&entry(&mut zip, &c.file, MAX_CHUNK)?)?;
-        ensure!(part.len() == c.count as usize, "{} is incomplete", c.file);
-        all.extend(part);
+    let all = level(&mut zip, &m.chunks, m.splat_count)?;
+    if let Some(l) = &m.lite {
+        level(&mut zip, &l.chunks, l.splat_count)?;
     }
-    ensure!(all.len() as u64 == m.splat_count, "splat count does not match the manifest");
     Ok((m, all))
 }
 
@@ -196,10 +225,13 @@ mod tests {
             })
             .collect();
         let mut buf = Cursor::new(Vec::new());
-        write_holo(&mut buf, &splats, &WriteOptions::default()).unwrap();
+        let opt = WriteOptions { lite: splats[..100].to_vec(), ..Default::default() };
+        write_holo(&mut buf, &splats, &opt).unwrap();
         let mut raw = buf.into_inner();
         let (m, back) = read_splats(Cursor::new(&raw)).unwrap();
         assert_eq!(back.len(), 500);
+        let lite = m.lite.as_ref().unwrap();
+        assert!(lite.splat_count == 100 && lite.chunks[0].file.starts_with("lite/"));
         assert!(m.chunks.len() > 1);
         let first = &back[..m.chunks[0].count as usize];
         assert!(first.windows(2).all(|w| w[0].importance() >= w[1].importance() * 0.95));

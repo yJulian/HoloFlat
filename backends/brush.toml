@@ -1,12 +1,12 @@
 id = "brush"
 label = "Photorealistic (Brush)"
 compute = "vulkan"
-program = "tools/brush/brush_app.exe"
+program = "tools/brush/brush_app" # or brush_app in the path; .exe is added on Windows
 # sh-degree 0: .holo version 1 stores one colour per splat, so train exactly that.
 # eval-every: left alone, Brush waits for the GPU only every 200 steps. The work queued up until
 # then freezes the mouse and all windows for seconds. Evaluating the tiny view in
 # transforms_val.json makes it wait. Higher is faster, but brings the freezes back.
-args = ["{dataset}", "--total-steps", "{steps}", "--max-splats", "{max_splats}", "--sh-degree", "0", "--eval-every", "5", "--export-every", "{steps}", "--export-path", "{out}", "--export-name", "scan.ply"]
+args = ["{dataset}", "--total-steps", "{steps}", "--growth-stop-iter", "{growth_steps}", "--max-splats", "{max_splats}", "--sh-degree", "0", "--eval-every", "5", "--export-every", "{steps}", "--export-path", "{out}", "--export-name", "scan.ply"]
 result = "scan.ply"
 probe_args = ["--version"]
 # Makes Brush print a line for each evaluation, which shows the progress.

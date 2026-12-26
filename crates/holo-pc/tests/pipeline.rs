@@ -3,7 +3,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use glam::Vec3;
 use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
-use holo_pc::recording::allowed_file;
+use holo_pc::recording::{allowed_file, Recording};
 use holo_pc::server::{router, App};
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, Arc};
@@ -29,6 +29,9 @@ fn job(rec: &Path, work: PathBuf) -> Job {
         work_dir: work,
         max_splats: 60_000,
         steps: 10,
+        correct: true,
+        holdout: 0,
+        note: Arc::new(|_| {}),
         progress: Arc::new(|_, _| {}),
         cancel: Default::default(),
     }
@@ -98,8 +101,8 @@ fn external_backend_reports_progress() {
     let j = Job { progress: Arc::new(move |p, _| log.lock().unwrap().push(p)), ..job(&rec, t.0.join("work")) };
     let step = if cfg!(windows) { "%HOLO_STEP%" } else { "$HOLO_STEP" };
     // The missing result makes both calls fail, but only after their output was read.
-    external("echo HOLO_PROGRESS 0.25 quarter").run(&j).unwrap_err();
-    external(&format!("echo [INFO] Eval iter {step}: PSNR 20.7")).run(&j).unwrap_err();
+    external("echo HOLO_PROGRESS 0.25 quarter").run(&Recording::load(&j.recording).unwrap(), &j, None).unwrap_err();
+    external(&format!("echo [INFO] Eval iter {step}: PSNR 20.7")).run(&Recording::load(&j.recording).unwrap(), &j, None).unwrap_err();
     assert_eq!(*seen.lock().unwrap(), [0.0, 0.25, 0.0, 0.5]);
 }
 
@@ -110,7 +113,7 @@ fn external_backend_reports_missing_result_failure_and_cancel() {
     holo_pc::demo::write(&rec, 3).unwrap();
     let j = job(&rec, t.0.join("work"));
 
-    let e = external("echo HOLO_PROGRESS 0.5 half").run(&j).unwrap_err();
+    let e = external("echo HOLO_PROGRESS 0.5 half").run(&Recording::load(&j.recording).unwrap(), &j, None).unwrap_err();
     assert!(e.to_string().contains("without writing"), "{e:#}");
     assert!(t.0.join("work/dataset/transforms.json").is_file());
     assert!(t.0.join("work/dataset/init.ply").is_file());
@@ -128,16 +131,19 @@ fn external_backend_reports_missing_result_failure_and_cancel() {
     assert!(view.metadata().unwrap().len() >= 20_000);
     assert_eq!(image::open(view).unwrap().width(), 64);
 
-    let e = external("echo broken&& exit 3").run(&j).unwrap_err();
+    let e = external("echo broken&& exit 3").run(&Recording::load(&j.recording).unwrap(), &j, None).unwrap_err();
     assert!(e.to_string().contains("broken"), "{e:#}");
 
     j.cancel.store(true, Ordering::Relaxed);
-    assert!(external("echo x").run(&j).unwrap_err().to_string().contains("cancelled"));
+    assert!(external("echo x").run(&Recording::load(&j.recording).unwrap(), &j, None).unwrap_err().to_string().contains("cancelled"));
 }
 
 #[test]
 fn shipped_backend_files_parse() {
     load_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backends")).unwrap();
+    // The same ones are part of the program. Tests run in the folder of the crate, which has none.
+    let list = holo_pc::backend::load(None).unwrap();
+    assert_eq!(list.iter().map(|b| b.id()).collect::<Vec<_>>(), ["preview", "brush"]);
 }
 
 #[test]

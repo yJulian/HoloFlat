@@ -12,6 +12,8 @@ opened without HoloFlat.
 - `manifest.json`: title, kind (`room` or `object`), bounds, starting point, walkable floor cells,
   list of chunks
 - `splats/NNNNN.hsp`: one cube with an edge length of 2 m each
+- `lite/NNNNN.hsp`: optional, the same scan with fewer splats for devices that cannot draw all of them.
+  `lite` in the manifest holds its `splat_count` and `chunks`
 
 Readers reject files with a higher `version` and ignore unknown fields and entries.
 
@@ -53,6 +55,11 @@ Depth is u16 in millimetres along the viewing axis, top row first, 0 means no me
 the tangents of the left, right, top and bottom edges of the picture. The floor is at y = 0. The sizes
 in the examples can be chosen freely.
 
+`t_ns` is the moment the pose belongs to, for photos the middle of the exposure. Photos may also carry
+`exposure_ns`, `iso`, `skew_ns` (time from the first to the last row) and `distortion` (as in Android's
+`LENS_DISTORTION`), if the headset reports them. The PC does not need them; they help to track down
+blurred or shifted pictures.
+
 ## Interface of the PC program
 
 HTTP on port 47110. Every request except `/api/pair` needs `Authorization: Bearer <key>`. The PC answers
@@ -66,7 +73,7 @@ the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","v
 | `GET /api/recordings/{id}/files` | Names of the files that have already arrived, to continue a transfer |
 | `DELETE /api/recordings/{id}` | Delete a discarded recording |
 | `PUT /api/recordings/{id}/files/{file}` | Upload a file, already during the recording if it was created with `?live=true`; `frames.jsonl` last |
-| `POST /api/recordings/{id}/job` | Compute: `backend`, optional `max_splats`, `steps` |
+| `POST /api/recordings/{id}/job` | Compute: `backend`, optional `max_splats`, `steps`; without them the quality chosen on the PC applies |
 | `GET`, `DELETE /api/recordings/{id}/job` | Query the state, cancel |
 | `GET /api/scans` | Finished scans |
 | `GET /api/scans/{id}` | Load a `.holo`, also in byte ranges |

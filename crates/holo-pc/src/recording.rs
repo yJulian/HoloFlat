@@ -50,6 +50,13 @@ pub struct ImageFrame {
     pub cy: f32,
     #[serde(flatten)]
     pub pose: Pose,
+    /// Factor for the colours that evens out exposure and white balance between the photos.
+    #[serde(skip, default = "no_gain")]
+    pub gain: [f32; 3],
+}
+
+fn no_gain() -> [f32; 3] {
+    [1.0; 3]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,7 +78,7 @@ pub enum Frame {
     Depth(DepthFrame),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Recording {
     pub dir: PathBuf,
     pub session: Session,
@@ -135,6 +142,19 @@ impl Recording {
         Ok(raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
     }
 
+    /// Takes every n-th photo out and returns them.
+    pub fn hold_out(&mut self, n: usize) -> Vec<ImageFrame> {
+        if n < 2 || self.images.len() < 2 * n {
+            return vec![];
+        }
+        let (mut kept, mut out) = (vec![], vec![]);
+        for (i, f) in std::mem::take(&mut self.images).into_iter().enumerate() {
+            if i % n == n / 2 { &mut out } else { &mut kept }.push(f);
+        }
+        self.images = kept;
+        out
+    }
+
     /// Image taken closest in time.
     pub fn nearest_image(&self, t_ns: i64) -> &ImageFrame {
         self.images.iter().min_by_key(|f| f.t_ns.abs_diff(t_ns)).unwrap()
@@ -177,7 +197,22 @@ impl Recording {
         let mut frames = Vec::new();
         for f in &self.images {
             let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
-            if !dest.exists() {
+            if f.gain != no_gain() {
+                let mut img = image::open(&src).with_context(|| f.file.clone())?.to_rgb8();
+                for p in img.pixels_mut() {
+                    for (v, g) in p.0.iter_mut().zip(f.gain) {
+                        *v = (*v as f32 * g + 0.5) as u8; // stops at 255 on its own
+                    }
+                }
+                let mut data = std::io::Cursor::new(Vec::new());
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 97).encode_image(&img)?;
+                let mut data = data.into_inner();
+                data.resize(data.len().max(MIN_IMAGE), 0);
+                // A link to the photo may be left from an earlier run; writing into it would change the photo.
+                let _ = std::fs::remove_file(&dest);
+                std::fs::write(&dest, data)?;
+            } else {
+                let _ = std::fs::remove_file(&dest);
                 if std::fs::metadata(&src)?.len() < MIN_IMAGE as u64 {
                     let mut data = std::fs::read(&src)?;
                     data.resize(MIN_IMAGE, 0);

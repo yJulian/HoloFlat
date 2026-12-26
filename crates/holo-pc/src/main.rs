@@ -1,7 +1,10 @@
+mod console;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use holo_pc::backend::{load_all, Job};
-use holo_pc::{server, ui, usb};
+use holo_pc::backend::{self, Backend, Job};
+use holo_pc::server::{self, Quality};
+use holo_pc::{lan, usb};
 use std::fs::File;
 use std::io::BufReader;
 use std::net::IpAddr;
@@ -10,18 +13,19 @@ use std::sync::Arc;
 
 /// HoloFlat PC program: computes Quest 3 scans and streams them back.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, arg_required_else_help = !cfg!(feature = "ui"))]
 struct Cli {
-    /// Folder with the backend descriptions
-    #[arg(long, global = true, default_value = "backends")]
-    backends: PathBuf,
-    /// Without a command, the window opens
+    /// Folder with the backend descriptions, instead of `backends` or the ones that come with the program
+    #[arg(long, global = true, env = "HOLOFLAT_BACKENDS")]
+    backends: Option<PathBuf>,
+    #[cfg_attr(feature = "ui", doc = "Without a command, the window opens")]
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[cfg(feature = "ui")]
     /// Open the window, which runs the server and shows what is happening
     Ui {
         #[arg(long, default_value = "data")]
@@ -46,12 +50,16 @@ enum Cmd {
     },
     /// Start the server for the Quest without a window
     Serve {
-        #[arg(long, default_value = "data")]
+        /// Folder for recordings, scans and the access key
+        #[arg(long, env = "HOLOFLAT_DATA", default_value = "data")]
         data: PathBuf,
-        #[arg(long, default_value = "0.0.0.0")]
+        #[arg(long, env = "HOLOFLAT_BIND", default_value = "0.0.0.0")]
         bind: IpAddr,
-        #[arg(long, default_value_t = server::DEFAULT_PORT)]
+        #[arg(long, env = "HOLOFLAT_PORT", default_value_t = server::DEFAULT_PORT)]
         port: u16,
+        /// Time a computation may take. Stays set until it is changed
+        #[arg(long, env = "HOLOFLAT_QUALITY", value_enum)]
+        quality: Option<Quality>,
     },
     /// View scans on this PC
     View {
@@ -76,6 +84,12 @@ enum Cmd {
         max_splats: u32,
         #[arg(long, default_value_t = 15_000)]
         steps: u32,
+        /// Keep every n-th photo out of the computation and measure how well the scan shows it
+        #[arg(long, default_value_t = 0)]
+        holdout: usize,
+        /// Use positions and colours exactly as recorded, to compare
+        #[arg(long)]
+        raw: bool,
     },
     /// Pack a finished splat PLY from another program
     Import {
@@ -91,37 +105,49 @@ enum Cmd {
         output: PathBuf,
         #[arg(long, default_value_t = 90)]
         frames: u32,
+        /// With textures and the faults of a real recording: drift, noise, changing brightness
+        #[arg(long)]
+        rough: bool,
     },
     /// List the available backends
     Backends,
 }
 
 fn main() -> Result<()> {
+    #[cfg_attr(not(feature = "ui"), allow(unused_mut))]
     let mut cli = Cli::parse();
+    #[cfg(feature = "ui")]
     if cli.cmd.is_none() {
         enter_project()?;
         cli.cmd = Cli::parse_from(["holoflat", "ui"]).cmd;
     }
     match cli.cmd.context("no command")? {
+        #[cfg(feature = "ui")]
         Cmd::Ui { data, bind, port, viewer, godot, size, shot, detached } => {
+            use holo_pc::ui;
             if !detached && ui::leave_console()? {
                 return Ok(());
             }
             let &[w, h] = size.as_slice() else { anyhow::bail!("--size needs width x height") };
             ui::run(ui::Options { backends: cli.backends, data, bind, port, viewer, godot, size: [w, h], shot })
         }
-        Cmd::Serve { data, bind, port } => serve(load_all(&cli.backends)?, data, bind, port),
+        Cmd::Serve { data, bind, port, quality } => {
+            serve(backend::load(cli.backends.as_deref())?, data, bind, port, quality)
+        }
         Cmd::View { file, data, viewer, godot } => holo_pc::view(file.as_deref(), &data, &viewer, &godot),
-        Cmd::Process { recording, output, backend, max_splats, steps } => {
-            let list = load_all(&cli.backends)?;
+        Cmd::Process { recording, output, backend, max_splats, steps, holdout, raw } => {
+            let list = backend::load(cli.backends.as_deref())?;
             let b = list.iter().find(|b| b.id() == backend).with_context(|| format!("there is no backend '{backend}'"))?;
             let job = Job {
                 recording,
                 work_dir: output.with_extension("work"),
                 max_splats,
                 steps,
-                progress: Arc::new(|p, t| eprint!("\r{:3.0}% {t}   ", p * 100.0)),
-                cancel: Default::default(),
+                correct: !raw,
+                holdout,
+                progress: console::progress(),
+                note: console::notes(),
+                cancel: console::cancel_when_stopped()?,
             };
             let m = holo_pc::process(b.as_ref(), &job, &output)?;
             eprintln!();
@@ -139,9 +165,10 @@ fn main() -> Result<()> {
                 m.title, m.kind, m.generator, m.splat_count, m.chunks.len(), m.walkable.len(), m.min, m.max);
             Ok(())
         }
-        Cmd::Demo { output, frames } => holo_pc::demo::write(&output, frames.max(1)),
+        Cmd::Demo { output, frames, rough: false } => holo_pc::demo::write(&output, frames.max(1)),
+        Cmd::Demo { output, frames, rough: true } => holo_pc::demo::write_rough(&output, frames.max(1)),
         Cmd::Backends => {
-            for b in load_all(&cli.backends)? {
+            for b in backend::load(cli.backends.as_deref())? {
                 let state = b.probe().map_or_else(|e| format!("not ready: {e:#}"), |_| "ready".into());
                 println!("{:10} {:8} {} ({state})", b.id(), b.compute(), b.label());
             }
@@ -150,6 +177,7 @@ fn main() -> Result<()> {
     }
 }
 
+#[cfg(feature = "ui")]
 /// A double click starts in the folder of the program, but the data lies in that of the project.
 fn enter_project() -> Result<()> {
     let is_project = |d: &std::path::Path| d.join("backends").is_dir() && d.join("viewer").is_dir();
@@ -163,16 +191,32 @@ fn enter_project() -> Result<()> {
 }
 
 #[tokio::main]
-async fn serve(backends: Vec<Arc<dyn holo_pc::backend::Backend>>, data: PathBuf, bind: IpAddr, port: u16) -> Result<()> {
+async fn serve(
+    backends: Vec<Arc<dyn Backend>>,
+    data: PathBuf,
+    bind: IpAddr,
+    port: u16,
+    quality: Option<Quality>,
+) -> Result<()> {
     let listener = server::listen(bind, port).await?;
     let token = server::load_token(&data)?;
     let app = server::App::start(data, token, backends)?;
+    if let Some(q) = quality {
+        app.set_quality(q);
+    }
     if port == server::DEFAULT_PORT {
         usb::watch(&app, port);
     }
-    println!("HoloFlat is running on {}\nPairing code: {}", listener.local_addr()?, app.pairing_code());
-    server::serve(app, listener, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
+    println!("HoloFlat is running on {}", listener.local_addr()?);
+    for ip in lan::reachable(bind).main {
+        println!("Address for the headset: {ip}");
+    }
+    println!("Quality: {}\nPairing code: {}", app.quality().label(), app.pairing_code());
+    console::follow(&app);
+    let result = tokio::select! {
+        r = server::serve(app.clone(), listener, std::future::pending()) => r,
+        _ = console::stopped() => Ok(()),
+    };
+    app.stop();
+    result
 }

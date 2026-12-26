@@ -23,7 +23,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 pub const DEFAULT_PORT: u16 = 47110;
-const MAX_UPLOAD: usize = 32 << 20;
+pub(crate) const MAX_UPLOAD: usize = 32 << 20;
 
 /// How much time a computation may take, chosen in the window or with `serve --quality`. A request can still ask for exact numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -258,7 +258,7 @@ pub fn load_token(data: &std::path::Path) -> Result<String> {
 impl App {
     /// Creates the folders and starts the worker. One job at a time, since each fills the GPU.
     pub fn start(data: PathBuf, token: String, backends: Vec<Arc<dyn Backend>>) -> Result<Shared> {
-        std::fs::create_dir_all(data.join("recordings"))?;
+        std::fs::create_dir_all(recording_folder(&data))?;
         std::fs::create_dir_all(scan_folder(&data))?;
         let (queue, rx) = mpsc::channel::<Queued>();
         let settings = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -430,7 +430,7 @@ impl App {
     }
 
     fn recording(&self, id: &str) -> PathBuf {
-        self.data.join("recordings").join(id)
+        recording_folder(&self.data).join(id)
     }
 
     fn scan(&self, id: &str) -> PathBuf {
@@ -441,6 +441,50 @@ impl App {
         if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
             f(&mut e.view);
         }
+    }
+
+    fn enqueue(&self, id: String, r: StartRequest) -> Result<JobStatus, Fail> {
+        check_id(&id)?;
+        if !self.recording(&id).join("frames.jsonl").is_file() {
+            return Err(missing("the recording is unknown or not fully uploaded"));
+        }
+        let quality = self.quality();
+        let (max_splats, steps) = (r.max_splats.unwrap_or(quality.max_splats()), r.steps.unwrap_or(quality.steps()));
+        if !(1_000..=20_000_000).contains(&max_splats) || !(1..=200_000).contains(&steps) {
+            return Err(bad("max_splats or steps out of range"));
+        }
+        let backend = self.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
+        let status = JobStatus { state: JobState::Queued, progress: 0.0, message: String::new(), backend: r.backend };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let view = JobView {
+            id: id.clone(),
+            title: self.title(&id),
+            status: status.clone(),
+            queued: Instant::now(),
+            started: None,
+            ended: None,
+            pace: Pace::default(),
+            cancelling: false,
+        };
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            if jobs.get(&id).is_some_and(|e| e.view.status.state.is_open()) {
+                return Err(Fail(StatusCode::CONFLICT, "this recording is already being computed".into()));
+            }
+            jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
+        }
+        self.uploads.lock().unwrap().remove(&id);
+        self.queue.send(Queued { id, backend, max_splats, steps, cancel })?;
+        Ok(status)
+    }
+
+    /// Computes a recording without the headset, with the same choice as there: the preview is always possible,
+    /// anything else that works on this PC is better. Takes a moment, as the programs are asked first.
+    pub fn compute(&self, id: &str) -> Result<()> {
+        let better = self.backends.iter().find(|b| b.id() != "preview" && b.probe().is_ok());
+        let backend = better.map_or("preview", |b| b.id()).to_string();
+        let r = StartRequest { backend, max_splats: None, steps: None };
+        self.enqueue(id.into(), r).map(drop).map_err(|e| anyhow::anyhow!(e.1))
     }
 
     fn work(self: &Arc<Self>, q: Queued) {
@@ -504,9 +548,12 @@ impl App {
     }
 }
 
+pub(crate) fn is_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn check_id(id: &str) -> Result<(), Fail> {
-    let ok = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    ok.then_some(()).ok_or_else(|| missing("unknown id"))
+    is_id(id).then_some(()).ok_or_else(|| missing("unknown id"))
 }
 
 type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
@@ -669,38 +716,7 @@ async fn start_job(
     UrlPath(id): UrlPath<String>,
     Json(r): Json<StartRequest>,
 ) -> Result<impl IntoResponse, Fail> {
-    check_id(&id)?;
-    if !app.recording(&id).join("frames.jsonl").is_file() {
-        return Err(missing("the recording is unknown or not fully uploaded"));
-    }
-    let quality = app.quality();
-    let (max_splats, steps) = (r.max_splats.unwrap_or(quality.max_splats()), r.steps.unwrap_or(quality.steps()));
-    if !(1_000..=20_000_000).contains(&max_splats) || !(1..=200_000).contains(&steps) {
-        return Err(bad("max_splats or steps out of range"));
-    }
-    let backend = app.backends.iter().find(|b| b.id() == r.backend).cloned().ok_or_else(|| bad("unknown backend"))?;
-    let status = JobStatus { state: JobState::Queued, progress: 0.0, message: String::new(), backend: r.backend.clone() };
-    let cancel = Arc::new(AtomicBool::new(false));
-    let view = JobView {
-        id: id.clone(),
-        title: app.title(&id),
-        status: status.clone(),
-        queued: Instant::now(),
-        started: None,
-        ended: None,
-        pace: Pace::default(),
-        cancelling: false,
-    };
-    {
-        let mut jobs = app.jobs.lock().unwrap();
-        if jobs.get(&id).is_some_and(|e| e.view.status.state.is_open()) {
-            return Err(Fail(StatusCode::CONFLICT, "this recording is already being computed".into()));
-        }
-        jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
-    }
-    app.uploads.lock().unwrap().remove(&id);
-    app.queue.send(Queued { id, backend, max_splats, steps, cancel })?;
-    Ok((StatusCode::ACCEPTED, Json(status)))
+    Ok((StatusCode::ACCEPTED, Json(app.enqueue(id, r)?)))
 }
 
 async fn job_status(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Result<Json<JobStatus>, Fail> {
@@ -720,6 +736,10 @@ pub struct ScanInfo {
     pub splat_count: u64,
     pub generator: String,
     pub bytes: u64,
+}
+
+pub fn recording_folder(data: &Path) -> PathBuf {
+    data.join("recordings")
 }
 
 pub fn scan_folder(data: &Path) -> PathBuf {

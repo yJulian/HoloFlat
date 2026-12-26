@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use holo_pc::backend::{self, Backend, Job};
 use holo_pc::server::{self, Quality};
-use holo_pc::{lan, usb};
+use holo_pc::{lan, raw, usb};
 use std::fs::File;
 use std::io::BufReader;
 use std::net::IpAddr;
@@ -87,7 +87,7 @@ enum Cmd {
         /// Keep every n-th photo out of the computation and measure how well the scan shows it
         #[arg(long, default_value_t = 0)]
         holdout: usize,
-        /// Use positions and colours exactly as recorded, to compare
+        /// Use positions and colours exactly as recorded and keep what floats in the air, to compare
         #[arg(long)]
         raw: bool,
     },
@@ -97,6 +97,20 @@ enum Cmd {
         output: PathBuf,
         #[arg(long, default_value = "Import")]
         title: String,
+    },
+    /// Pack recordings of this PC into one .holoraw file, to compute them on another one
+    ExportRaw {
+        output: PathBuf,
+        /// Ids of the recordings, the names of their folders. Without any, all of them
+        ids: Vec<String>,
+        #[arg(long, env = "HOLOFLAT_DATA", default_value = "data")]
+        data: PathBuf,
+    },
+    /// Add the recordings of a .holoraw file to those of this PC
+    ImportRaw {
+        file: PathBuf,
+        #[arg(long, env = "HOLOFLAT_DATA", default_value = "data")]
+        data: PathBuf,
     },
     /// Check and describe a .holo file
     Info { file: PathBuf },
@@ -157,6 +171,25 @@ fn main() -> Result<()> {
         Cmd::Import { ply, output, title } => {
             let m = holo_pc::import_ply(&ply, &output, &title)?;
             println!("{}: {} splats", output.display(), m.splat_count);
+            Ok(())
+        }
+        Cmd::ExportRaw { output, ids, data } => {
+            let ids = if ids.is_empty() { raw::list(&data).into_iter().map(|r| r.id).collect() } else { ids };
+            let (show, cancel) = (console::progress(), console::cancel_when_stopped()?);
+            let bytes = raw::export(&data, &ids, &output, &raw::until(&cancel, |p| show(p, "Exporting")))?;
+            eprintln!();
+            println!("{}: {}, {} MB", output.display(), raw::count(ids.len()), bytes / 1_000_000);
+            Ok(())
+        }
+        Cmd::ImportRaw { file, data } => {
+            let (show, cancel) = (console::progress(), console::cancel_when_stopped()?);
+            let result = raw::import(&data, &file, &raw::until(&cancel, |p| show(p, "Importing")))?;
+            eprintln!();
+            println!("{result}");
+            for id in &result.added {
+                println!("{}", server::recording_folder(&data).join(id).display());
+            }
+            anyhow::ensure!(result.broken.is_empty(), "not everything could be imported");
             Ok(())
         }
         Cmd::Info { file } => {

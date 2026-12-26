@@ -2,6 +2,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use glam::Vec3;
+use holo_format::{ply, Splat};
 use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
 use holo_pc::recording::{allowed_file, Recording};
 use holo_pc::server::{router, App};
@@ -74,6 +75,95 @@ fn preview_rebuilds_the_demo_room_in_place_and_in_colour() {
     for s in floor {
         assert!((s.rotation * Vec3::Z).y.abs() > 0.95);
     }
+}
+
+/// Returns the merged depth maps, and at first some splats in the middle of the room.
+struct Sloppy {
+    runs: std::sync::Mutex<Vec<(u32, u32, Option<usize>)>>,
+    fails_later: bool,
+}
+
+const FLOATING: usize = 500;
+
+impl Backend for Sloppy {
+    fn id(&self) -> &str {
+        "sloppy"
+    }
+    fn label(&self) -> &str {
+        "Sloppy"
+    }
+    fn compute(&self) -> &str {
+        "cpu"
+    }
+    fn probe(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn run(&self, rec: &Recording, job: &Job, start: Option<&[Splat]>) -> anyhow::Result<PathBuf> {
+        (job.progress)(1.0, "Computing");
+        self.runs.lock().unwrap().push((job.steps, job.max_splats, start.map(<[Splat]>::len)));
+        anyhow::ensure!(start.is_none() || !self.fails_later, "no more memory");
+        let file = Preview.run(rec, job, None)?;
+        let mut splats = match start {
+            Some(s) => s.to_vec(),
+            None => ply::read(std::io::BufReader::new(std::fs::File::open(&file)?))?,
+        };
+        if start.is_none() {
+            let one = splats[0];
+            splats.extend((0..FLOATING).map(|i| Splat { position: Vec3::new(0.4, 1.4 + i as f32 * 1e-4, 0.2), ..one }));
+        }
+        ply::write(std::fs::File::create(&file)?, &splats)?;
+        Ok(file)
+    }
+}
+
+#[test]
+fn what_floats_in_the_air_is_removed_before_the_last_steps() {
+    let t = Temp::new("floating");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 45).unwrap();
+    let out = t.0.join("room.holo");
+    let floating = || {
+        let (_, splats) = holo_format::read_splats(std::fs::File::open(&out).unwrap()).unwrap();
+        (splats.iter().filter(|s| s.position.distance(Vec3::new(0.4, 1.42, 0.2)) < 0.1).count(), splats.len())
+    };
+    let go = |max_splats: u32, correct: bool, fails_later: bool| {
+        let b = Sloppy { runs: Default::default(), fails_later };
+        let (notes, bar) = (Arc::new(std::sync::Mutex::new(vec![])), Arc::new(std::sync::Mutex::new(vec![])));
+        let (n, p) = (notes.clone(), bar.clone());
+        let j = Job {
+            max_splats,
+            steps: 100,
+            correct,
+            note: Arc::new(move |t| n.lock().unwrap().push(t.to_string())),
+            progress: Arc::new(move |v, t| if t == "Computing" { p.lock().unwrap().push((v * 100.0).round()) }),
+            ..job(&rec, t.0.join("work"))
+        };
+        holo_pc::process(&b, &j, &out).unwrap();
+        let notes = notes.lock().unwrap().join("\n");
+        let bar = bar.lock().unwrap().clone();
+        (b.runs.into_inner().unwrap(), notes, bar)
+    };
+
+    let (runs, notes, bar) = go(60_000, true, false);
+    let (left, all) = floating();
+    assert_eq!(left, 0, "{notes}");
+    assert_eq!(runs, [(70, 60_000, None), (30, 60_000, Some(all))]);
+    assert_eq!(bar, [70.0, 100.0]);
+    assert!(notes.contains("Floating in the air: "), "{notes}");
+    // The walls, the floor and the furniture stay.
+    let removed: usize = notes.split("Floating in the air: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!((FLOATING..FLOATING + all / 50).contains(&removed), "{removed} of {all}");
+
+    let (runs, _, bar) = go(300_000, true, false);
+    assert_eq!(runs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(70, 200_000), (30, 200_000), (50, 300_000)]);
+    assert_eq!(bar, [47.0, 67.0, 100.0]);
+
+    let (runs, notes, _) = go(60_000, true, true);
+    assert_eq!((runs.len(), floating().0), (2, FLOATING), "a failure costs only the repair");
+    assert!(notes.contains("keeps what floats in the air: no more memory"), "{notes}");
+
+    let (runs, _, _) = go(60_000, false, false);
+    assert_eq!((runs, floating().0), (vec![(100, 60_000, None)], FLOATING), "exactly as recorded");
 }
 
 fn external(script: &str) -> ProcessBackend {

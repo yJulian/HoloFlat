@@ -97,8 +97,8 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] In the 2D window an extra surface over the page shows it (`StereoWindow.kt`). Horizon OS can do that since
       SDK 207 (`metavr.view.SurfaceViewExt.setStereoComposition`, called by name, so no library of Meta is needed).
       On older systems the window has the button "View in 3D" instead, which opens the room.
-- [ ] See both in the headset. So far only the geometry is tested and pictures of each eye on the PC; when the
-      window version was installed, the room was too dark for the headset to find its position.
+- [ ] See both in the headset. In the window the photo was flat at first, because the plugin got a `user://` path it
+      cannot read. Fixed, but not confirmed yet.
 - [x] Look: navigation at the side, Inter as font, pictures of the recordings, readable dates
 
 ### 6c. CLI alone and Docker (asked for on 2026-12-26)
@@ -112,7 +112,30 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] `.github/workflows/pc.yml`: tests with and without the window, builds the image, computes a small scan with
       it, publishes to ghcr.io from `main` and version tags
 - [x] Tried in WSL: preview, Brush without a graphics card, COLMAP, server, `docker stop`
-- [ ] Not tried: the workflow on GitHub itself, and Brush in the container on a real graphics card
+- [x] The workflow on GitHub builds, tests and publishes the image
+- [ ] Not tried: Brush in the container on a real graphics card
+
+### 6d. After the first tests with the headset (2026-12-26)
+- [x] Right after its start the app sometimes got no depth maps: the headset refuses the sensor
+      (`XR_ERROR_RUNTIME_FAILURE`), and the vendor plugin only prints that. No dots, 0%, and 500 photos were "not
+      enough". The recorder now watches the maps, starts the sensor again and says so if none come
+- [x] Finishing before half is done asks first, dark rooms give a hint
+- [x] `viewer/directions.gd`: ring and arrow for parts of the room that nobody has looked at. The dots only lie on
+      surfaces that were seen. A dark cloud in one scan was a hole of this kind: 97% of it was in no photo
+- [x] The app writes its log to `files/logs` on the headset (`adb shell run-as de.holoflat.app`)
+- [x] `clean.rs`: splats that float in the air are removed before the last 30% of the steps (see Results)
+- [x] `.holoraw`: export and import of recordings in the window and as commands, computing without the headset
+- [x] One steady percentage while the photos are compared, instead of one for each step of COLMAP
+
+### 6e. Portable version (asked for on 2026-12-26)
+- [x] `packaging/portable.ps1`: one ZIP with the program, Brush, COLMAP without its test programs, the C++ runtime for
+      COLMAP and the viewer. 178 MB, unpacked 421 MB. All downloads are pinned by their checksum
+- [x] The program itself needs no C++ runtime any more (`crt-static`)
+- [x] The viewer is a single file of 110 MB made with the template of Godot (`HoloFlat-Viewer.exe`). It also runs alone:
+      opens a scan that is dropped on its icon and lists those beside it
+- [x] Tried in another folder with nothing but Windows in the path: COLMAP, Brush, viewer
+- [x] Job `portable` in `pc.yml` publishes it under Releases
+- [ ] Not tried: the job on GitHub, and a PC that never had development tools
 
 ### 7. Still open
 - [x] Build the app on this PC (see README)
@@ -215,6 +238,28 @@ First real recording (2026-12-25T23-04-51, old app, 360 photos of 1280x1280 at n
 - Brightness: photos of the same spot differ by 13.9% instead of 20.3%
 - 96,984 splats, 27.10 dB. The same without corrections (`--raw`): 26.36 dB. That is a much smaller gain
   than with the artificial recording; night, few photos per spot and smear are still in the pictures.
+
+Later runs of the same recording: 26.72 dB with the anchored positions, 26.78 dB without anchors. The anchors make the
+result repeatable, not sharper.
+
+One or two cameras (same recording, whole pairs kept back, 5,000 steps):
+
+| | photos | PSNR |
+| --- | --- | --- |
+| both cameras | 315 | 25.5 dB |
+| both, half of the places | 180 | 25.4 dB |
+| only the left one | 158 | 25.2 dB |
+
+Removing what floats in the air (`clean.rs`), same recording. Floating means that at least 3 depth maps look through a
+splat, and at least 4 times as many as find a surface there:
+
+| | PSNR | floating afterwards |
+| --- | --- | --- |
+| 5,000 steps | 26.65 dB | not counted |
+| ... then removed, nothing else | 26.00 dB | 0 |
+| ... then 1,500 more steps, nothing removed | 27.38 dB | 17,732 |
+| ... then removed and 1,500 more steps | 27.66 dB | 788 |
+| **3,500 steps, removed, 1,500 more steps** (chosen) | 26.93 dB | 649 |
 
 Scans made before this change should be computed again: the headset still has to thin those out.
 

@@ -278,6 +278,19 @@ splat, and at least 4 times as many as find a surface there:
 | ... then removed and 1,500 more steps | 27.66 dB | 788 |
 | **3,500 steps, removed, 1,500 more steps** (chosen) | 26.93 dB | 649 |
 
+A second recording (80 photos, 5,000 steps in total). The two goes without removing are the same computation, so PSNR
+varies by about 0.05 dB by itself:
+
+| | PSNR | floating afterwards |
+| --- | --- | --- |
+| nothing removed | 32.77 dB | 1,413 |
+| nothing removed, once more | 32.82 dB | 1,471 |
+| **3,500 steps, removed, 1,500 more steps** (chosen) | 32.59 dB | 164 |
+| 2,500 steps, removed, 2,500 more steps | 32.52 dB | 261 |
+
+Removing after 2,500 steps gave the first recording 27.18 dB, but left 1,156 floating. So it stays at 3,500 steps, the
+last 30%: about 0.2 dB less than without removing, and by far the fewest splats in the air.
+
 Scans made before this change should be computed again: the headset still has to thin those out.
 
 Pictures of before and after: `demo/compare.png` (photo, before, after; not in git).

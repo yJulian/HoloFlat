@@ -3,6 +3,7 @@ pub mod backend;
 pub mod clean;
 pub mod colors;
 pub mod demo;
+pub mod draw;
 pub mod lan;
 pub mod photos;
 pub mod prepare;
@@ -56,8 +57,22 @@ const HEADSET_SPLATS: u32 = 200_000;
 /// Steps for growing from there to the whole scan, as a share of the steps before.
 const GROW_STEPS: f32 = 0.5;
 
-/// Steps after splats that float in the air were removed, as a share of all steps before growing.
+/// Steps after the haze was removed, as a share of all steps before growing.
 const REPAIR_STEPS: f32 = 0.3;
+
+/// Without haze, and with the measured surfaces where the haze was all there was.
+fn clear(rec: &Recording, splats: &[Splat], job: &Job) -> Result<Vec<Splat>> {
+    let (mut kept, lost) = clean::run(rec, splats, || job.check())?;
+    let removed = splats.len() - kept.len();
+    // Without them the holes have to close on their own.
+    let surfaces = backend::surfaces(rec, job).unwrap_or_default();
+    job.check()?;
+    let new = clean::holes(rec, &kept, &surfaces, (job.max_splats as usize).saturating_sub(kept.len()));
+    let (all, share) = (splats.len(), lost * 100.0);
+    (job.note)(&format!("Haze: took {share:.0}% of the light, {removed} of {all} splats removed, {} added in the holes", new.len()));
+    kept.extend(new);
+    Ok(kept)
+}
 
 /// Recording folder in, finished `.holo` out. The output appears only when it is complete.
 pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manifest> {
@@ -101,13 +116,13 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
     let first = Job { steps: job.steps - repair, progress: part(0.0, middle), ..all.clone() };
     let mut splats = run(&first, None)?;
     if repair > 0 {
-        let kept = clean::run(&rec, &splats)?;
-        (job.note)(&format!("Floating in the air: {} of {} splats removed", splats.len() - kept.len(), splats.len()));
-        match run(&Job { steps: repair, progress: part(middle, share), ..all }, Some(&kept)) {
+        part(middle, share)(0.0, "Removing haze");
+        let last = Job { steps: repair, progress: part(middle, share), ..all.clone() };
+        match clear(&rec, &splats, &all).and_then(|s| run(&last, Some(&s))) {
             Ok(s) => splats = s,
             Err(e) => {
                 job.check()?;
-                (job.note)(&format!("The scan keeps what floats in the air: {e:#}"));
+                (job.note)(&format!("The scan keeps its haze: {e:#}"));
             }
         }
     }
@@ -116,7 +131,9 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
     if more {
         let second =
             Job { steps: (job.steps as f32 * GROW_STEPS).ceil() as u32, progress: part(share, 1.0), ..job.clone() };
-        match run(&second, Some(&splats)) {
+        // A little haze came back in the last steps. The steps for growing close these holes as well.
+        let start = if repair > 0 { clear(&rec, &splats, &all) } else { Ok(splats.clone()) };
+        match start.and_then(|s| run(&second, Some(&s))) {
             Ok(s) => {
                 measure("Scan", &s)?;
                 lite = std::mem::replace(&mut splats, s);

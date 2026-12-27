@@ -87,7 +87,7 @@ enum Cmd {
         /// Keep every n-th photo out of the computation and measure how well the scan shows it
         #[arg(long, default_value_t = 0)]
         holdout: usize,
-        /// Use positions and colours exactly as recorded and keep what floats in the air, to compare
+        /// Use positions and colours exactly as recorded and keep the haze, to compare
         #[arg(long)]
         raw: bool,
     },

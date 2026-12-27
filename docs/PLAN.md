@@ -123,7 +123,7 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] `viewer/directions.gd`: ring and arrow for parts of the room that nobody has looked at. The dots only lie on
       surfaces that were seen. A dark cloud in one scan was a hole of this kind: 97% of it was in no photo
 - [x] The app writes its log to `files/logs` on the headset (`adb shell run-as de.holoflat.app`)
-- [x] `clean.rs`: splats that float in the air are removed before the last 30% of the steps (see Results)
+- [x] `clean.rs`: splats that float in the air are removed before the last 30% of the steps (see 6g and Results)
 - [x] `.holoraw`: export and import of recordings in the window and as commands, computing without the headset
 - [x] One steady percentage while the photos are compared, instead of one for each step of COLMAP
 
@@ -153,6 +153,18 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [ ] `coverage.gd` sets `now` in every frame, so the 2D window on the headset is drawn all the time although
       `low_processor_usage_mode` is on. The PC switches the recorder off instead. On the headset it is not changed,
       because it has to be tried there (does the window still show everything after it was in the background?)
+
+### 6g. Haze (2026-12-27)
+The scan of a whole flat (753 photos, 40 square metres, 7,000 steps) looked fine from the places of the photos and was
+full of haze from everywhere else.
+- [x] `draw.rs`: draws like the viewer, for `score.rs` and `clean.rs`. The old drawing in `score.rs` made splats beside the
+      camera cover the whole picture, so older PSNR values below are not comparable with new ones
+- [x] The depth maps have points in the air, mostly at the edges of leaves. They were part of the start of every
+      computation. Now a point needs more depth maps that see a surface there than look through it
+- [x] `clean.rs` asks how much light a splat takes in the air and how much at surfaces, instead of where its centre is
+- [x] Holes that the haze leaves in bare walls are filled from the depth maps before the last steps
+- [ ] COLMAP does not find the same positions every time. Two goes of the small recording are 5 mm apart (median), a
+      third one 77 mm. So scans can only be compared with the positions of their own go
 
 ### 7. Still open
 - [x] Build the app on this PC (see README)
@@ -290,6 +302,24 @@ varies by about 0.05 dB by itself:
 
 Removing after 2,500 steps gave the first recording 27.18 dB, but left 1,156 floating. So it stays at 3,500 steps, the
 last 30%: about 0.2 dB less than without removing, and by far the fewest splats in the air.
+
+Haze (`clean.rs` since 2026-12-27) is the light that is lost before it reaches the surface a depth map measured. Large
+splats on a floor seen at a flat angle count as well, so a perfect scan does not get 0%.
+
+| | haze | PSNR |
+| --- | --- | --- |
+| small recording, 5,000 steps, 11 unseen photos: nothing removed | 36.9% | 32.07 dB |
+| ... centres in the air removed after 2,500 steps, as before | 36.7% | 31.66 dB |
+| ... **clean start, haze removed after 3,500 steps, holes filled** | 16.9% | 32.09 dB |
+| flat, as computed with 7,000 steps, 30 of its own photos | 48.3% | 28.62 dB |
+| ... centres in the air removed, 3,000 more steps | 40.6% | 29.48 dB |
+| ... **haze removed, holes filled**, 3,000 more steps | 22.4% | 29.30 dB |
+
+A scan with more than 200,000 splats grows from the one for the headset. On the small recording, 2,500 steps of growing
+left 20.5% haze and gave 32.39 dB. With the haze removed once more before that it is 18.5% and 32.46 dB. That is hardly
+more than chance, but takes only seconds.
+
+The points from the depth maps alone, which every computation starts with, went from 17.03 to 21.22 dB in the flat.
 
 Scans made before this change should be computed again: the headset still has to thin those out.
 

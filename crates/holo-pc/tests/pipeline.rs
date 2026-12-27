@@ -117,7 +117,7 @@ impl Backend for Sloppy {
 }
 
 #[test]
-fn what_floats_in_the_air_is_removed_before_the_last_steps() {
+fn haze_is_removed_before_the_last_steps() {
     let t = Temp::new("floating");
     let rec = t.0.join("rec");
     holo_pc::demo::write(&rec, 45).unwrap();
@@ -149,18 +149,19 @@ fn what_floats_in_the_air_is_removed_before_the_last_steps() {
     assert_eq!(left, 0, "{notes}");
     assert_eq!(runs, [(70, 60_000, None), (30, 60_000, Some(all))]);
     assert_eq!(bar, [70.0, 100.0]);
-    assert!(notes.contains("Floating in the air: "), "{notes}");
     // The walls, the floor and the furniture stay.
-    let removed: usize = notes.split("Floating in the air: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    let removed = notes.split_once("of the light, ").unwrap_or_else(|| panic!("{notes}")).1;
+    let removed: usize = removed.split(' ').next().unwrap().parse().unwrap();
     assert!((FLOATING..FLOATING + all / 50).contains(&removed), "{removed} of {all}");
 
-    let (runs, _, bar) = go(300_000, true, false);
+    let (runs, notes, bar) = go(300_000, true, false);
+    assert_eq!(notes.matches("Haze: ").count(), 2, "again before it grows: {notes}");
     assert_eq!(runs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(70, 200_000), (30, 200_000), (50, 300_000)]);
     assert_eq!(bar, [47.0, 67.0, 100.0]);
 
     let (runs, notes, _) = go(60_000, true, true);
     assert_eq!((runs.len(), floating().0), (2, FLOATING), "a failure costs only the repair");
-    assert!(notes.contains("keeps what floats in the air: no more memory"), "{notes}");
+    assert!(notes.contains("keeps its haze: no more memory"), "{notes}");
 
     let (runs, _, _) = go(60_000, false, false);
     assert_eq!((runs, floating().0), (vec![(100, 60_000, None)], FLOATING), "exactly as recorded");

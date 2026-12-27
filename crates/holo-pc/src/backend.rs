@@ -2,6 +2,7 @@
 //! GPU trainers run as separate programs described by backends/*.toml, so CUDA, Vulkan
 //! or ROCm can be swapped without touching or recompiling HoloFlat.
 
+use crate::clean;
 use crate::recording::Recording;
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Mat3, Quat, Vec3};
@@ -28,7 +29,7 @@ pub struct Job {
     pub work_dir: PathBuf,
     pub max_splats: u32,
     pub steps: u32,
-    /// Even out positions and colours first and remove what floats in the air. Only comparisons leave this out.
+    /// Even out positions and colours first and remove haze. Only comparisons leave this out.
     pub correct: bool,
     /// Every n-th photo is kept out of the computation to measure the result with; 0 for none.
     pub holdout: usize,
@@ -175,6 +176,11 @@ fn fuse(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
     }
 
     let mut list: Vec<Voxel> = voxels.into_values().filter(|v| v.colored > 0.0).collect();
+    // Without what single depth maps measured in the air.
+    let real = clean::on_surfaces(rec, &list.iter().map(|v| v.pos / v.n).collect::<Vec<_>>());
+    let mut real = real.into_iter();
+    list.retain(|_| real.next().unwrap());
+    job.check()?;
     list.sort_by(|a, b| b.n.total_cmp(&a.n));
     list.truncate(job.max_splats as usize);
     ensure!(!list.is_empty(), "no depth point is covered by a photo");
@@ -192,6 +198,11 @@ fn fuse(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
             }
         })
         .collect())
+}
+
+/// Measured surfaces for the start of a computation, which needs room for more.
+pub(crate) fn surfaces(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
+    fuse(rec, &Job { max_splats: job.max_splats / 2, progress: Arc::new(|_, _| {}), ..job.clone() })
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -310,8 +321,7 @@ impl Backend for ProcessBackend {
             ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), s)?;
         } else if !rec.depths.is_empty() {
             // Unusable depth costs quality, not the scan.
-            let quiet = Job { max_splats: job.max_splats / 2, progress: Arc::new(|_, _| {}), ..job.clone() };
-            if let Ok(init) = fuse(rec, &quiet) {
+            if let Ok(init) = surfaces(rec, job) {
                 ply::write(BufWriter::new(File::create(dataset.join("init.ply"))?), &init)?;
             }
             job.check()?;

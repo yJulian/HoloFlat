@@ -93,8 +93,10 @@ Before each computation the PC repairs the recording. Depth maps and, with COLMA
 the drift of the headset tracking, and differences in brightness between the photos are evened out. A
 correction that fails or does not help is left out. The activity list says what was done.
 
-After 70% of the steps the PC removes splats that float in the air, which means that the depth sensor looked right
-through them. The remaining steps fill the gaps.
+After 70% of the steps the PC removes haze: splats in the air, where the depth sensor looked right through. From the
+places of the photos they are hardly visible, from everywhere else they are a veil. What is missing afterwards, mostly on
+bare walls, comes from the depth maps, and the remaining steps work it out. The list says how much of the light the haze
+took.
 
 The window offers three qualities for new scans. Scans with more than 200,000 splats also contain a
 version for the headset, which cannot draw more smoothly.

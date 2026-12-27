@@ -1,70 +1,75 @@
 class_name Library
-extends CanvasLayer
-## Desktop panel: finished scans of this PC and a file dialog.
+extends RefCounted
+## Finds scans and tells what is in them, without loading them.
 
-signal chosen(path: String)
-
-var _folder := ""
-var _list := VBoxContainer.new()
+const MONTHS: Array[String] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
-func setup(folder: String) -> void:
-	_folder = folder
-	var panel := PanelContainer.new()
-	panel.position = Vector2(12, 12)
-	add_child(panel)
-	var box := VBoxContainer.new()
-	panel.add_child(box)
-	_button(box, "Open file …", _pick)
-	if folder != "":
-		_button(box, "Refresh", refresh)
-		var scroll := ScrollContainer.new()
-		scroll.custom_minimum_size = Vector2(260, 220)
-		scroll.add_child(_list)
-		box.add_child(scroll)
-		refresh()
+## All scans in a folder, newest first.
+static func scans(folder: String) -> Array:
+	var list := []
+	for f in DirAccess.get_files_at(folder):
+		if f.get_extension().to_lower() == "holo":
+			var s := about(folder.path_join(f))
+			if not s.is_empty():
+				list.push_back(s)
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.created > b.created)
+	return list
 
 
-func refresh() -> void:
-	for c in _list.get_children():
-		c.queue_free()
-	var found := []
-	for f in DirAccess.get_files_at(_folder):
-		if f.get_extension() == "holo":
-			var m := manifest_of(_folder.path_join(f))
-			if not m.is_empty():
-				found.push_back([m.created_unix, m.title, f])
-	found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
-	for e: Array in found:
-		var day := Time.get_date_string_from_unix_time(int(e[0]))
-		_button(_list, "%s (%s)" % [e[1], day], func() -> void: chosen.emit(_folder.path_join(e[2])))
-	if found.is_empty():
-		var empty := Label.new()
-		empty.text = "No finished scans yet"
-		_list.add_child(empty)
-
-
-static func manifest_of(path: String) -> Dictionary:
+## Empty if there is no such file or if it is something else.
+static func about(path: String) -> Dictionary:
 	var zip := ZIPReader.new()
-	if zip.open(path) != OK:
+	if not FileAccess.file_exists(path) or zip.open(path) != OK:
 		return {}
 	var m: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
 	zip.close()
-	return m if m is Dictionary and m.get("format") == "holoflat" else {}
+	if not m is Dictionary or m.get("format") != "holoflat":
+		return {}
+	return { "path": path, "title": m.title, "created": m.created_unix, "splats": m.splat_count }
 
 
-func _button(parent: Node, text: String, action: Callable) -> void:
-	var b := Button.new()
-	b.text = text
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.focus_mode = Control.FOCUS_NONE # keys belong to walking
-	b.pressed.connect(action)
-	parent.add_child(b)
+## Where the picture of a scan belongs. A scan that was computed again gets a new one.
+static func picture_file(path: String) -> String:
+	return "user://pictures/%s.jpg" % ("%s %d" % [path, FileAccess.get_modified_time(path)]).md5_text()
 
 
-func _pick() -> void:
-	DisplayServer.file_dialog_show("Open scan", _folder, "", false,
-			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, ["*.holo;HoloFlat scan"],
-			func(ok: bool, paths: PackedStringArray, _filter: int) -> void:
-				if ok:
-					chosen.emit(paths[0]))
+## A picture of a scan: what it looked like when it was opened, or else a photo of the recording, which the PC
+## program keeps beside the scans. Empty if there is neither.
+static func picture(path: String) -> String:
+	if FileAccess.file_exists(picture_file(path)):
+		return picture_file(path)
+	var photos := path.get_base_dir().get_base_dir().path_join("recordings").path_join(path.get_file().get_basename()).path_join("images")
+	if not DirAccess.dir_exists_absolute(photos):
+		return ""
+	var all := DirAccess.get_files_at(photos)
+	return "" if all.is_empty() else photos.path_join(all[all.size() / 2])
+
+
+# --- names and dates
+
+
+## Recordings are named after their time. "Room 2026-12-26 13-46-31" reads better as "Today, 13:46".
+static func nice_title(title: String) -> String:
+	var r := RegEx.create_from_string("(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d)-(\\d\\d)-\\d\\d$").search(title)
+	if r == null:
+		return title
+	return "%s, %s:%s" % [day(utc(r.get_string(1) + "T00:00:00")), r.get_string(2), r.get_string(3)]
+
+
+static func _bias() -> int:
+	return int(Time.get_time_zone_from_system().bias) * 60
+
+
+static func utc(local: String) -> int:
+	return Time.get_unix_time_from_datetime_string(local) - _bias()
+
+
+static func day(unix: float) -> String:
+	var now := (int(Time.get_unix_time_from_system()) + _bias()) / 86400
+	var then := (int(unix) + _bias()) / 86400
+	if then == now or then == now - 1:
+		return "Today" if then == now else "Yesterday"
+	var d := Time.get_date_dict_from_unix_time(then * 86400)
+	var year := "" if d.year == Time.get_date_dict_from_system().year else " %d" % d.year
+	return "%d %s%s" % [d.day, MONTHS[d.month - 1], year]

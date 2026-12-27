@@ -19,6 +19,9 @@ func check(ok: bool, what: String) -> void:
 func _run() -> void:
 	await depth_conversion()
 	dropped_files()
+	desktop_settings()
+	line_of_sight()
+	places_to_go()
 	photo_choice()
 	blur()
 	stereo()
@@ -75,7 +78,6 @@ func depth_conversion() -> void:
 	r.free()
 
 
-## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.
 ## What Windows hands over when a scan is dropped on the icon of the viewer.
 func dropped_files() -> void:
 	var main: GDScript = load("res://main.gd")
@@ -84,6 +86,74 @@ func dropped_files() -> void:
 	check(main.scan_among(["--shot", "-x.holo"]) == "" and main.scan_among([]) == "", "nothing without a scan")
 
 
+## What the viewer on the PC remembers.
+func desktop_settings() -> void:
+	const FILE := "user://test/viewer.cfg"
+	DirAccess.make_dir_recursive_absolute("user://test")
+	DirAccess.remove_absolute(FILE)
+	var s := Settings.new(FILE)
+	var heard := []
+	s.changed.connect(func(name_: String) -> void: heard.push_back(name_))
+	s.put("fov", 500)
+	s.put("max_fps", 144)
+	s.put("max_fps", 144)
+	s.put("vsync", "yes")
+	s.put("recent", ["C:/a room.holo"])
+	check(s.of("fov") == 100.0 and s.of("max_fps") == 144 and s.of("vsync") == true, "settings: only what is possible")
+	check(heard == ["fov", "max_fps", "recent"], "settings: only real changes are told")
+	s.save()
+	var again := Settings.new(FILE)
+	check(again.of("max_fps") == 144 and again.of("recent") == ["C:/a room.holo"], "settings: the same the next time")
+	again.reset()
+	check(again.of("max_fps") == 0 and again.of("recent").size() == 1, "settings: a reset keeps the list of files")
+	FileAccess.open(FILE, FileAccess.WRITE).store_string("[viewer]\nfov=\"wide\"\nmax_fps=61\nspeed=2\nnonsense=1\n")
+	var odd := Settings.new(FILE)
+	check(odd.of("fov") == 65.0 and odd.of("max_fps") == 0 and odd.of("speed") == 2.0, "settings: a strange file does no harm")
+
+
+## A wall of flat splats 2 m ahead, a faint veil before it and a ceiling.
+func line_of_sight() -> void:
+	var f := HoloFile.new()
+	var add := func(p: Vector3, size: Vector3, alpha: float) -> void:
+		f.positions.push_back(p)
+		f.position_data.append_array([p.x, p.y, p.z, alpha])
+		f.rotation_data.append_array([0.0, 0.0, 0.0, 1.0])
+		f.scale_data.append_array([size.x, size.y, size.z, 0.0])
+	for x in range(-10, 11):
+		for y in range(0, 26):
+			add.call(Vector3(x * 0.1, y * 0.1, -2.0), Vector3(0.06, 0.06, 0.001), 0.9)
+			add.call(Vector3(x * 0.1, y * 0.1, -1.0), Vector3(0.06, 0.06, 0.001), 0.1)
+			add.call(Vector3(x * 0.1, 2.6, -y * 0.1), Vector3(0.06, 0.001, 0.06), 0.9)
+	f.chunks = [[0, f.positions.size(), AABB(Vector3(-1, 0, -2.5), Vector3(2, 2.6, 2.5))]]
+	var eye := Vector3(0.03, 1.6, 0)
+	check(absf(f.distance_along(eye, Vector3.FORWARD) - 2.0) < 0.01, "sight: through the veil to the wall")
+	var slope := Vector3(0.3, 0, -1).normalized()
+	check(absf(f.distance_along(eye, slope) - 2.0 / -slope.z) < 0.02, "sight: also at an angle")
+	check(f.distance_along(eye, Vector3.BACK) == INF, "sight: nothing behind")
+	check(absf(f.distance_along(eye + Vector3.FORWARD * 0.5, Vector3.UP) - 1.0) < 0.01, "sight: up to the ceiling")
+	check(f.distance_along(eye + Vector3.FORWARD * 0.5, Vector3.UP, 2.0) == INF, "sight: not to one that is hidden")
+	check(f.core().position.x < -0.8 and f.core().end.x > 0.8 and f.core().size.x < 2.1, "sight: the middle of a scan")
+	check(Tape.words(0.426) == "43 cm" and Tape.words(0.997) == "1.00 m" and Tape.words(2.5) == "2.50 m", "lengths in words")
+
+
+func places_to_go() -> void:
+	var t := Teleport.new()
+	var cells := []
+	for x in 4: # one metre on each of two storeys
+		cells.push_back([x * 0.25 + 0.125, 0.0, 0.125])
+		cells.push_back([x * 0.25 + 0.125, 2.7, 0.125])
+	t.setup({ "walk_cell": 0.25, "walkable": cells, "spawn": { "position": [0.0, 0.0, 0.0] } })
+	var down: Variant = t.floor_along(Vector3(0.5, 1.6, 1.7), Vector3(0, -1, -1).normalized())
+	check(down != null and down.is_equal_approx(Vector3(0.5, 0, 0.1)), "places: the floor below the mouse")
+	check(t.floor_along(Vector3(0, 1.6, 0), Vector3.UP) == null, "places: none above")
+	check(is_equal_approx(t.floor_along(Vector3(0.5, 4.3, 0.1), Vector3.DOWN).y, 2.7), "places: the upper floor hides the lower one")
+	check(t.nearest(Vector3(0.5, 0, 0.1), 1.0).is_equal_approx(Vector3(0.5, 0, 0.1)), "places: free ground is taken as it is")
+	check(t.nearest(Vector3(1.6, 0.9, 0.125), 1.0).is_equal_approx(Vector3(0.875, 0, 0.125)), "places: otherwise the closest free one")
+	check(t.nearest(Vector3(3.0, 0, 0), 1.0) == null, "places: but not far away")
+	check(is_equal_approx(t.nearest(Vector3(1.2, 3.5, 0.125), 1.0).y, 2.7), "places: on the same storey")
+
+
+## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.
 func photo_choice() -> void:
 	var taken: Array[Transform3D] = []
 	var shoot := func(t: Transform3D) -> void:

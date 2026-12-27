@@ -39,9 +39,10 @@ func setup(file: HoloFile) -> void:
 	multimesh.mesh = quad
 	multimesh.instance_count = n
 	# New instances have an all-zero transform, which would collapse every splat.
-	var identity := PackedFloat32Array()
-	for i in n:
-		identity.append_array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+	var identity := PackedFloat32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+	while identity.size() < n * 12: # much quicker than one after the other
+		identity.append_array(identity)
+	identity.resize(n * 12)
 	multimesh.buffer = identity
 	var lo := _vec(file.manifest.min)
 	custom_aabb = AABB(lo, _vec(file.manifest.max) - lo).grow(1.0)

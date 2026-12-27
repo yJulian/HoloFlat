@@ -6,13 +6,11 @@ extends Node3D
 ##          godot --path viewer -- --server http://PC:47110 --code <pairing code>
 ##          godot --path viewer -- --scans <folder>
 ## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
-## WASD and right mouse button to move, left click to teleport.
+## Everything that only the PC has is in desktop.gd.
 
 const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
-const BUDGET_DESKTOP := 1_000_000
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
-const MONTHS: Array[String] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
@@ -21,7 +19,6 @@ var origin: XROrigin3D
 var camera: XRCamera3D
 var right_hand: XRController3D
 var cloud: SplatCloud
-var label: Label3D
 var arc := MeshInstance3D.new()
 var in_vr := false # the room: the headset shows 3D
 var in_window := false # a 2D window of the headset, only pages
@@ -32,8 +29,7 @@ var aiming := false
 var turned := false
 var shot_path := ""
 var shot_look := Vector2.ZERO
-var pitch := 0.0
-var library: Library
+var desktop: Desktop # only on the PC
 var link := PcLink.new()
 var recorder := Recorder.new()
 var live := LiveUpload.new()
@@ -81,12 +77,6 @@ func _ready() -> void:
 		var quest: Object = Engine.get_singleton("HoloQuest")
 		quest.connect("file_picked", open)
 		quest.connect("file_failed", notice)
-	label = Label3D.new()
-	label.position = Vector3(0, 0, -1.5)
-	label.pixel_size = 0.0015
-	label.no_depth_test = true
-	label.render_priority = 10
-	camera.add_child(label)
 	arc.mesh = ImmediateMesh.new()
 	arc.top_level = true
 	var mat := StandardMaterial3D.new()
@@ -138,6 +128,7 @@ func _ready() -> void:
 	var scans := ""
 	var server := ""
 	var code := ""
+	var settings := "user://viewer.cfg"
 	var args := OS.get_cmdline_user_args()
 	var i := 0
 	while i < args.size():
@@ -146,6 +137,7 @@ func _ready() -> void:
 			"--server": server = value; i += 1
 			"--scans": scans = value; i += 1
 			"--code": code = value; i += 1
+			"--settings": settings = value; i += 1
 			"--headset-ui", "--window-ui": pass
 			"--out": i += 1
 			"--shot": shot_path = value; i += 1
@@ -159,23 +151,22 @@ func _ready() -> void:
 		if file == "":
 			file = scan_among(OS.get_cmdline_args())
 	if ui == null:
-		library = Library.new()
-		add_child(library)
-		library.setup(scans)
-		library.chosen.connect(open)
-		get_window().files_dropped.connect(func(files: PackedStringArray) -> void: open(files[0]))
+		scans = scans.simplify_path() # the PC program writes \ between folders
+		file = file.simplify_path()
+		recorder.process_mode = Node.PROCESS_MODE_DISABLED # only for the headset, and it would have every frame drawn again
+		desktop = Desktop.new()
+		add_child(desktop)
+		desktop.open_wanted.connect(open)
+		desktop.setup(camera, teleport, scans, "" if shot_path != "" else settings)
 	if server != "" and ui == null:
 		open_from_server(server.trim_suffix("/"), code)
 	elif file != "":
 		open(file)
-	else:
-		if library:
-			show_message("Choose a scan on the left\nor drop a .holo file into the window.")
-		else:
-			var task := _take_task()
-			if in_vr and task.get("do", "") != "record": # the head pose arrives a moment after the start
-				await get_tree().create_timer(1.0).timeout
-			carry_on(task)
+	elif ui:
+		var task := _take_task()
+		if in_vr and task.get("do", "") != "record": # the head pose arrives a moment after the start
+			await get_tree().create_timer(1.0).timeout
+		carry_on(task)
 
 
 ## A file that was dropped on the icon of the program or opened with it comes without "--" before it.
@@ -267,21 +258,25 @@ func show_message(text: String) -> void:
 		if text != "":
 			ui.show_progress("One moment", text)
 			ui.open(camera.global_transform)
-	else:
-		label.text = text
+	elif text != "":
+		desktop.show_loading(text)
 	if text != "":
 		print(text)
 
 
-func open(path: String) -> void:
+## `stay`: this scan is open already and only loaded again, so the camera stays where it is.
+func open(path: String, stay := false) -> void:
 	if _loading or await switch_to(true, { "do": "open", "path": path }):
 		return
 	show_message("Loading the scan …")
+	var file := HoloFile.new()
 	_loading = Thread.new()
-	_loading.start(HoloFile.load_file.bind(path, BUDGET_HEADSET if in_vr else BUDGET_DESKTOP))
+	_loading.start(file.read.bind(path, desktop.budget() if desktop else BUDGET_HEADSET))
 	while _loading.is_alive():
+		if desktop:
+			desktop.show_loading("Loading the scan", file.progress)
 		await get_tree().process_frame
-	var file: HoloFile = _loading.wait_to_finish()
+	_loading.wait_to_finish()
 	_loading = null
 	if file.error != "":
 		fail(file.error)
@@ -293,14 +288,16 @@ func open(path: String) -> void:
 	cloud.setup(file)
 	teleport.setup(file.manifest)
 	(arc.mesh as ImmediateMesh).clear_surfaces()
-	var s: Dictionary = file.manifest.spawn
-	origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
-	stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
-	if file.manifest.kind == "object":
-		# Start in front of an object instead of inside it.
-		stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
-	show_message("")
-	resume_scan()
+	if desktop:
+		desktop.show_scan(path, file, cloud, stay)
+	else:
+		var s: Dictionary = file.manifest.spawn
+		origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
+		stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
+		if file.manifest.kind == "object":
+			# Start in front of an object instead of inside it.
+			stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
+		resume_scan()
 	print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
 	if shot_path != "":
 		take_shot()
@@ -310,7 +307,8 @@ func fail(text: String) -> void:
 	if ui:
 		notice(text)
 	else:
-		show_message(text)
+		printerr(text)
+		desktop.show_problem(text)
 	if shot_path != "":
 		get_tree().quit(1)
 
@@ -373,7 +371,7 @@ func scan_menu() -> void:
 ## The newest recordings that are not computed yet and the newest scans, as cards.
 func latest() -> Array:
 	var all := recordings().filter(func(r: Dictionary) -> bool: return not r.computed)
-	all.append_array(local_scans())
+	all.append_array(Library.scans("user://scans"))
 	all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.created > b.created)
 	return all.slice(0, QuestUi.COLUMNS).map(func(e: Dictionary) -> Array:
 		return recording_card(e) if e.has("folder") else scan_card(e, open.bind(e.path)))
@@ -385,49 +383,12 @@ func scan_card(s: Dictionary, action: Callable) -> Array:
 		if r.title == s.title: # recorded with this headset
 			photo = r.photo
 	var size := "%dk splats" % int(s.splats / 1000.0)
-	return [nice_title(s.title), size if nice_title(s.title) != s.title else "%s, %s" % [day(s.created), size], action, photo, "cube"]
+	return [Library.nice_title(s.title), size if Library.nice_title(s.title) != s.title else "%s, %s" % [Library.day(s.created), size], action, photo, "cube"]
 
 
 func recording_card(r: Dictionary) -> Array:
-	return [nice_title(r.title), "%d photos, %s" % [r.photos, "computed" if r.computed else "not computed"],
+	return [Library.nice_title(r.title), "%d photos, %s" % [r.photos, "computed" if r.computed else "not computed"],
 			recording_page.bind(r), r.photo, "film"]
-
-
-## Recordings are named after their time. "Room 2026-12-26 13-46-31" reads better as "Today, 13:46".
-static func nice_title(title: String) -> String:
-	var r := RegEx.create_from_string("(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d)-(\\d\\d)-\\d\\d$").search(title)
-	if r == null:
-		return title
-	return "%s, %s:%s" % [day(_utc(r.get_string(1) + "T00:00:00")), r.get_string(2), r.get_string(3)]
-
-
-static func _bias() -> int:
-	return int(Time.get_time_zone_from_system().bias) * 60
-
-
-static func _utc(local: String) -> int:
-	return Time.get_unix_time_from_datetime_string(local) - _bias()
-
-
-static func day(unix: float) -> String:
-	var now := (int(Time.get_unix_time_from_system()) + _bias()) / 86400
-	var then := (int(unix) + _bias()) / 86400
-	if then == now or then == now - 1:
-		return "Today" if then == now else "Yesterday"
-	var d := Time.get_date_dict_from_unix_time(then * 86400)
-	var year := "" if d.year == Time.get_date_dict_from_system().year else " %d" % d.year
-	return "%d %s%s" % [d.day, MONTHS[d.month - 1], year]
-
-
-func local_scans() -> Array:
-	var list := []
-	for f in DirAccess.get_files_at("user://scans"):
-		if f.get_extension() == "holo":
-			var m := Library.manifest_of("user://scans/" + f)
-			if not m.is_empty():
-				list.push_back({ "path": "user://scans/" + f, "title": m.title, "created": m.created_unix, "splats": m.splat_count })
-	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.created > b.created)
-	return list
 
 
 func _scan_tabs(on_pc: bool) -> Array:
@@ -435,7 +396,7 @@ func _scan_tabs(on_pc: bool) -> Array:
 
 
 func scans_page() -> void:
-	var items := local_scans().map(func(s: Dictionary) -> Array: return scan_card(s, open.bind(s.path)))
+	var items := Library.scans("user://scans").map(func(s: Dictionary) -> Array: return scan_card(s, open.bind(s.path)))
 	ui.show_grid("scans", items, ["There is no scan here yet.\nLoad one from the PC or record a room.", "Record a room", guide_page], _scan_tabs(false))
 
 
@@ -463,7 +424,7 @@ func recordings() -> Array:
 		var photos := DirAccess.get_files_at(folder + "/images")
 		if s is Dictionary and not photos.is_empty():
 			var stamp := d.left(13) + d.substr(13).replace("-", ":") # folders cannot have a colon in the name
-			list.push_front({ "folder": folder, "title": s.title, "photos": photos.size(), "created": _utc(stamp),
+			list.push_front({ "folder": folder, "title": s.title, "photos": photos.size(), "created": Library.utc(stamp),
 					"photo": folder + "/images/" + _preview(photos),
 					"computed": FileAccess.file_exists(folder + "/computed") })
 	return list
@@ -484,7 +445,7 @@ func recordings_page() -> void:
 
 func recording_page(r: Dictionary) -> void:
 	var delete := func() -> void:
-		ui.show_message("Delete recording?", "%s will be deleted from the headset for good." % nice_title(r.title), [
+		ui.show_message("Delete recording?", "%s will be deleted from the headset for good." % Library.nice_title(r.title), [
 			["Keep", recordings_page],
 			["Delete for good", func() -> void:
 				delete_recording(r.folder)
@@ -492,7 +453,7 @@ func recording_page(r: Dictionary) -> void:
 	var buttons := [["Compute on the PC", compute.bind(r.folder)], ["Delete", delete]]
 	if in_window and ui.window_stereo == null: # an older system shows both eyes the same here
 		buttons.insert(1, ["View in 3D", switch_to.bind(true, { "do": "look", "folder": r.folder })])
-	ui.show_message(nice_title(r.title), _about(r), buttons, recordings_page, "", r.photo)
+	ui.show_message(Library.nice_title(r.title), _about(r), buttons, recordings_page, "", r.photo)
 	ui.select("recordings")
 
 
@@ -506,7 +467,7 @@ func preview_page(folder: String) -> void:
 	for r: Dictionary in recordings():
 		if r.folder == folder:
 			set_passthrough(true)
-			ui.show_message(nice_title(r.title), _about(r), [["Compute on the PC", compute.bind(folder)], ["Close", back]], back, "", r.photo)
+			ui.show_message(Library.nice_title(r.title), _about(r), [["Compute on the PC", compute.bind(folder)], ["Close", back]], back, "", r.photo)
 			ui.select("")
 			ui.open(camera.global_transform)
 
@@ -832,11 +793,6 @@ func _process(delta: float) -> void:
 			hud.follow(camera.global_transform, delta)
 	elif in_window:
 		_watch_cable(delta)
-	elif shot_path == "":
-		var move := Vector3(
-				int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)), 0,
-				int(Input.is_physical_key_pressed(KEY_S)) - int(Input.is_physical_key_pressed(KEY_W)))
-		origin.position += (origin.basis * move).normalized() * delta * 1.5
 
 
 func _on_button(button: String, hand: XRController3D) -> void:
@@ -911,25 +867,11 @@ func draw_arc_line(t: Dictionary) -> void:
 		m.surface_end()
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	if ui:
-		return
-	if event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
-		turn(-event.relative.x * 0.004)
-		pitch = clampf(pitch - event.relative.y * 0.004, -1.5, 1.5)
-		camera.rotation.x = pitch
-	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var t := teleport.aim(camera.global_position, camera.project_ray_normal(event.position))
-		draw_arc_line(t)
-		if t.valid:
-			stand_at(t.hit)
-
-
 ## For automatic tests: saves one picture and quits.
 func take_shot() -> void:
-	turn(deg_to_rad(shot_look.x))
-	camera.rotation.x = deg_to_rad(shot_look.y)
-	draw_arc_line(teleport.aim(camera.global_position + camera.global_basis * Vector3(0.2, -0.3, 0), -camera.global_basis.z))
+	desktop.settings.put("draw_when_needed", false) # otherwise there would be nothing to measure
+	desktop.settings.put("vsync", false)
+	desktop.controls.look(shot_look)
 	await get_tree().process_frame
 	while not cloud.is_sorted():
 		await get_tree().process_frame

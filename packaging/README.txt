@@ -13,7 +13,8 @@ Needed: Windows 10 or 11 with 64 bits and a graphics card with a current driver 
 Recordings from another PC: "Recordings" > "Import" adds a .holoraw file, "Compute" starts the computation.
 
 Only looking at a scan: viewer\HoloFlat-Viewer.exe is a program of its own. Copy it and a file from data\scans to any PC
-and drop the scan on it. WASD to walk, right mouse button to look around, left click to teleport.
+and drop the scan on it. Drag to look around, WASD to walk, click on the floor to go there. H shows all keys, and the
+settings are at the upper right. They are kept in %APPDATA%\Godot\app_userdata\HoloFlat.
 
 Update: unpack the new version and move your folder "data" into it.
 

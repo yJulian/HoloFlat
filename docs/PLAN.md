@@ -137,6 +137,23 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] Job `portable` in `pc.yml` publishes it under Releases
 - [ ] Not tried: the job on GitHub, and a PC that never had development tools
 
+### 6f. Viewer on the PC (asked for on 2026-12-26)
+- [x] Look of the headset app: `ui_parts.gd` holds what both share, `desktop_ui.gd` the pages, `desktop_controls.gd` the
+      movement, `settings.gd` the settings, `desktop.gd` joins them. `library.gd` only reads lists now
+- [x] First page with pictures. They are taken when a scan is opened for the first time, until then it is a photo of the
+      recording
+- [x] Walk, fly, overview. In the overview everything above 1.9 m is hidden (`ceiling` in `splat.gdshader`)
+- [x] Clicks find the surface below the mouse (`HoloFile.distance_along`, about 17 ms). Free floor is only where somebody
+      walked during the recording, so a click goes to the closest such place up to 1.5 m away
+- [x] Measuring, pictures, full screen, gamepad (not tried with a real one)
+- [x] V-Sync, frame limit, resolution, splats, brightness and more. Nothing is drawn while nothing moves
+- [x] Coarser picture while moving: at 2256x1504 on the Iris Xe a real scan ran at 33 frames per second, now at 60 with 60%
+      of the resolution in each direction. At rest it is always sharp. Probably measured while another computation ran on
+      the same graphics card, so alone it should be faster
+- [ ] `coverage.gd` sets `now` in every frame, so the 2D window on the headset is drawn all the time although
+      `low_processor_usage_mode` is on. The PC switches the recorder off instead. On the headset it is not changed,
+      because it has to be tried there (does the window still show everything after it was in the background?)
+
 ### 7. Still open
 - [x] Build the app on this PC (see README)
 - [x] Install it on the headset (2026-12-26, over Wi-Fi)

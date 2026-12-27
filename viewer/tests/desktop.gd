@@ -1,0 +1,396 @@
+extends Node
+## Uses the viewer on the PC like a person, with mouse and keyboard:
+## godot --path viewer res://tests/desktop.tscn -- --scans <folder> --settings <new file> --out <folder>
+## Saves a picture of every page. Expects at least one scan of a room in the folder. Do not touch the mouse meanwhile.
+
+const MAIN := preload("res://main.tscn")
+
+var main: Node
+var desktop: Desktop
+var controls: DesktopControls
+var folder := ""
+var failed := false
+
+
+func check(ok: bool, what: String) -> void:
+	print(("ok   " if ok else "FAIL ") + what)
+	failed = failed or not ok
+
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	folder = args[args.find("--out") + 1]
+	main = MAIN.instantiate()
+	add_child(main)
+	desktop = main.desktop
+	controls = desktop.controls
+	desktop.settings.put("slow_in_background", false) # the window may not be in front
+	await frames(10)
+	await _run()
+	get_tree().quit(int(failed))
+
+
+func _run() -> void:
+	check(desktop.ui.is_start_open() and not controls.active, "starts with the list of scans")
+	await shot("start_empty_pictures")
+	var cards: Array = desktop.ui.find_children("*", "Button", true, false) # nothing is owned by a scene
+	cards = cards.filter(func(b: Button) -> bool: return b.has_meta("picture"))
+	check(cards.size() == Library.scans(desktop._scans).size() and not cards.is_empty(), "%d cards" % cards.size())
+	await click_on(cards[0])
+	await until(func() -> bool: return controls.active, 20.0)
+	check(controls.active and not desktop.ui.is_start_open(), "a click opens a scan")
+	await until(func() -> bool: return main.cloud.is_sorted())
+	await wait(0.5)
+	check(FileAccess.file_exists(Library.picture_file(desktop._path)), "its picture is kept for the list")
+	await shot("walk")
+	await looking()
+	await walking()
+	await going()
+	await overview()
+	await flying()
+	await measuring()
+	await settings_page()
+	await tap(KEY_TAB)
+	await wait(0.5)
+	check(not desktop.ui._bars.visible, "Tab hides the controls")
+	await tap(KEY_TAB)
+	await wait(0.5)
+	check(desktop.ui._bars.visible, "and shows them again")
+	desktop.pictures = folder.path_join("saved")
+	await tap(KEY_P)
+	await until(func() -> bool: return not desktop._saving and DirAccess.dir_exists_absolute(desktop.pictures))
+	var saved := DirAccess.get_files_at(desktop.pictures)
+	var image := Image.load_from_file(desktop.pictures.path_join(saved[-1])) if not saved.is_empty() else null
+	check(image != null and image.get_size() == get_window().size and desktop.ui.layer.visible, "P saves a picture")
+	await shot("saved")
+	await tap(KEY_H)
+	await shot("help")
+	await tap(KEY_ESCAPE)
+	check(not desktop.ui.is_help_open() and controls.active, "Esc closes the help only")
+	await tap(KEY_ESCAPE)
+	check(desktop.ui.is_start_open() and not controls.active, "Esc goes back to the list")
+	await wait(0.6)
+	await shot("start")
+	await tap(KEY_ESCAPE)
+	check(not desktop.ui.is_start_open() and controls.active, "and from there to the scan")
+	desktop._dropped(PackedStringArray(["photo.jpg"]))
+	await shot("wrong_file")
+	main.open("no such file.holo")
+	await until(func() -> bool: return controls.active, 5.0)
+	check(controls.active and main.cloud != null, "a missing file leaves the open scan alone")
+	await shot("missing_file")
+	await object()
+
+
+func looking() -> void:
+	var mid := middle()
+	var before := controls._look
+	var p := main.camera.project_ray_normal(mid) as Vector3
+	await drag(MOUSE_BUTTON_LEFT, mid, mid + Vector2(150, 40))
+	check(controls._look.x > before.x and controls._look.y > before.y, "dragging left pulls the picture to the right and down")
+	var now: Vector2 = main.camera.unproject_position(main.camera.global_position + p)
+	check(now.distance_to(mid + Vector2(150, 40)) < 12.0, "the picture stays below the mouse (%.1f pixels off)" % now.distance_to(mid + Vector2(150, 40)))
+	before = controls._look
+	await drag(MOUSE_BUTTON_RIGHT, mid, mid + Vector2(150, 0))
+	check(controls._look.x < before.x, "dragging right turns the head to the right")
+	check(Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "the mouse is free again")
+	await tap(KEY_F)
+	check(controls.captured, "F: the mouse looks around")
+	await wait(0.4)
+	await shot("captured")
+	await tap(KEY_ESCAPE)
+	check(not controls.captured and controls.active, "Esc gives it back")
+
+
+func walking() -> void:
+	await tap(KEY_R)
+	var start := controls._eye
+	var ahead: Vector3 = -main.camera.global_basis.z
+	await hold(KEY_W, 0.5)
+	var way := controls._eye - start
+	check(way.normalized().dot(ahead) > 0.99 and way.length() > 0.4 and way.length() < 1.2, "W walks ahead: %.2f m" % way.length())
+	check(absf(controls._eye.y - start.y) < 0.01, "at the same height")
+	await wait(0.5)
+	check(not controls.is_moving(), "and stops")
+	start = controls._eye
+	await wheel(MOUSE_BUTTON_WHEEL_DOWN)
+	await wait(0.7)
+	check(absf(start.distance_to(controls._eye) - DesktopControls.STEP) < 0.02, "one notch of the wheel is one step")
+	await hold(KEY_Q, 0.4)
+	check(controls._eye.y < start.y - 0.2, "Q goes lower")
+	var speed: float = desktop.settings.of("speed")
+	await wheel(MOUSE_BUTTON_WHEEL_UP, true)
+	check(desktop.settings.of("speed") > speed, "Ctrl and wheel walk faster")
+	desktop.settings.put("speed", speed)
+	await tap(KEY_R)
+
+
+func going() -> void:
+	controls.look(Vector2(0, -35))
+	var at := Vector2.INF
+	for y in [0.55, 0.65, 0.75, 0.85]: # where the floor is free
+		for x in [0.5, 0.4, 0.6, 0.3, 0.7]:
+			var p := get_viewport().get_visible_rect().size * Vector2(x, y)
+			var line := controls.sight(p)
+			if at == Vector2.INF and controls._place_for(line, controls.file.distance_along(line[0], line[1])) != null:
+				at = p
+	check(at != Vector2.INF, "there is a place to go to")
+	await mouse_to(at)
+	await wait(0.3) # the ring follows a little later
+	await until(func() -> bool: return controls._marker.visible, 2.0)
+	check(controls._marker.visible, "a ring shows where a click goes")
+	await shot("ring")
+	var spot: Vector3 = controls._spot
+	await press_at(MOUSE_BUTTON_LEFT, at, true)
+	await press_at(MOUSE_BUTTON_LEFT, at, false)
+	await until(func() -> bool: return not controls.is_moving())
+	var off := Vector2(controls._eye.x - spot.x, controls._eye.z - spot.z).length()
+	check(off < 0.05, "and the click goes there (%.2f m off)" % off)
+
+
+func overview() -> void:
+	var before := controls._eye
+	await tap(KEY_3)
+	await until(func() -> bool: return not controls.is_moving())
+	check(controls._eye.y > controls.top and controls.hidden_above() < INF, "the overview looks from above, without the ceiling")
+	await wait(0.3)
+	await shot("overview")
+	var size := controls._distance
+	await wheel(MOUSE_BUTTON_WHEEL_UP)
+	await wait(0.6)
+	check(controls._distance < size, "the wheel zooms")
+	await tap(KEY_1)
+	await until(func() -> bool: return not controls.is_moving())
+	check(controls._eye.distance_to(before) < 0.05 and controls.hidden_above() == INF, "and back to the same place")
+	await tap(KEY_3)
+	await until(func() -> bool: return not controls.is_moving())
+	var spot: Vector3 = Vector3(controls.file.manifest.spawn.position[0], controls.ground(), controls.file.manifest.spawn.position[2])
+	var at: Vector2 = main.camera.unproject_position(spot)
+	await press_at(MOUSE_BUTTON_LEFT, at, true)
+	await press_at(MOUSE_BUTTON_LEFT, at, false)
+	await until(func() -> bool: return not controls.is_moving())
+	check(controls.mode == DesktopControls.WALK and controls._eye.distance_to(spot) < 2.5, "a click steps into the room")
+
+
+func flying() -> void:
+	await tap(KEY_2)
+	controls.look(Vector2(0, -90))
+	controls.look(Vector2(0, 45 - rad_to_deg(controls._look.y))) # 45 degrees up
+	var y := controls._eye.y
+	await hold(KEY_S, 0.4)
+	check(controls._eye.y < y - 0.1, "flying goes where one looks, here back and down")
+	await tap(KEY_1)
+	await wait(0.8)
+	check(absf(controls._eye.y - controls.ground() - desktop.settings.of("eye_height")) < 0.01, "walking brings the feet back to the floor")
+
+
+func measuring() -> void:
+	await tap(KEY_R)
+	await tap(KEY_M)
+	check(controls.picking and desktop.tape.on, "M measures")
+	var mid := middle()
+	for at: Vector2 in [mid - Vector2(200, 60), mid + Vector2(150, 40)]:
+		await press_at(MOUSE_BUTTON_LEFT, at, true)
+		await press_at(MOUSE_BUTTON_LEFT, at, false)
+	check(desktop.tape._points.size() == 2, "two clicks, two points")
+	for i in 2:
+		var p: Vector2 = main.camera.unproject_position(desktop.tape._points[i])
+		check(p.distance_to([mid - Vector2(200, 60), mid + Vector2(150, 40)][i]) < 2.0, "which lie below the mouse")
+	await wait(0.3)
+	await shot("measure")
+	await tap(KEY_BACKSPACE)
+	check(desktop.tape._points.size() == 1, "Backspace takes one back")
+	await tap(KEY_ESCAPE)
+	check(not controls.picking and controls.active and not desktop.ui.is_start_open(), "Esc ends it")
+
+
+func settings_page() -> void:
+	desktop._do("settings")
+	await wait(0.2)
+	await shot("settings")
+	for name_: String in Settings.DEFAULTS:
+		if name_ != "splats" and not Settings.NOT_ON_PAGE.has(name_) and name_ != "slow_in_background":
+			check(desktop.ui._refresh.has(name_), "on the page: " + name_)
+	desktop.settings.put("max_fps", 30)
+	desktop.settings.put("draw_when_needed", false)
+	desktop.settings.put("vsync", false)
+	desktop.settings.put("show_fps", true)
+	await wait(1.5)
+	check(Engine.max_fps == 30 and absi(measured() - 30) <= 3, "limit of 30: %d frames per second" % measured())
+	desktop.settings.put("max_fps", 0)
+	await wait(1.5)
+	print("     without a limit: %d frames per second" % measured())
+	check(DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_DISABLED, "V-Sync off")
+	desktop.settings.put("vsync", true)
+	await wait(1.5)
+	var hz := DisplayServer.screen_get_refresh_rate()
+	check(DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_ENABLED and measured() < hz + 5, "V-Sync on: %d frames per second at %.0f Hz" % [measured(), hz])
+	desktop.settings.put("draw_when_needed", true)
+	await wait(1.5)
+	var drawn := Engine.get_frames_drawn()
+	await wait(1.0)
+	drawn = Engine.get_frames_drawn() - drawn
+	check(drawn < 8, "at rest %d pictures per second are drawn" % drawn)
+	await shot("at_rest")
+	var splats: int = controls.file.positions.size()
+	var eye := controls._eye
+	desktop.settings.put("splats", 200_000)
+	if splats > 200_000:
+		await until(func() -> bool: return controls.active and controls.file.positions.size() < splats, 10.0)
+		check(controls.file.positions.size() < splats and controls._eye.is_equal_approx(eye), "fewer splats, same place")
+	desktop._do("reset")
+	check(desktop.settings.of("splats") == 1_000_000 and not desktop.settings.of("show_fps"), "everything as at first")
+	desktop.settings.put("slow_in_background", false)
+	await until(func() -> bool: return controls.active and controls.file.positions.size() == splats, 10.0)
+	desktop._do("settings")
+	desktop.settings.put("fullscreen", true)
+	await wait(0.8)
+	check(get_window().mode == Window.MODE_FULLSCREEN, "full screen")
+	await shot("fullscreen")
+	desktop.settings.put("fullscreen", false)
+	await wait(0.5)
+	check(get_window().mode != Window.MODE_FULLSCREEN, "and back")
+	desktop.settings.save()
+	check(Settings.new(desktop.settings._file).of("recent") == [desktop._path], "the settings are kept")
+
+
+## The same scan as an object without a floor plan, as after an import.
+func object() -> void:
+	var from := ZIPReader.new()
+	from.open(desktop._path)
+	var path := folder.path_join("object.holo")
+	var to := ZIPPacker.new()
+	to.open(path)
+	for name_ in from.get_files():
+		var data := from.read_file(name_)
+		if name_ == "manifest.json":
+			var m: Dictionary = JSON.parse_string(data.get_string_from_utf8())
+			m.merge({ "kind": "object", "walkable": [], "title": "Object" }, true)
+			data = JSON.stringify(m).to_utf8_buffer()
+		to.start_file(name_)
+		to.write_file(data)
+		to.close_file()
+	to.close()
+	desktop._dropped(PackedStringArray([path]))
+	await until(func() -> bool: return controls.active and desktop._path == path, 20.0)
+	await until(func() -> bool: return main.cloud.is_sorted())
+	check(controls.mode == DesktopControls.OVERVIEW and controls.hidden_above() == INF, "an object is seen from outside, as a whole")
+	await shot("object")
+	await tap(KEY_1)
+	await wait(0.8)
+	check(absf(controls._eye.y - controls.ground() - desktop.settings.of("eye_height")) < 0.01, "one can walk around it")
+	controls.look(Vector2(0, -40))
+	await press_at(MOUSE_BUTTON_LEFT, middle(), true)
+	await press_at(MOUSE_BUTTON_LEFT, middle(), false)
+	check(not controls._glide.is_empty(), "and go anywhere without a floor plan")
+	await until(func() -> bool: return not controls.is_moving())
+	desktop.show_start()
+	check(desktop.settings.of("recent")[0] == path, "a file from elsewhere is remembered")
+	await wait(0.6)
+	await shot("start_with_other_files")
+
+
+func measured() -> int:
+	return desktop.ui._stats_text.text.get_slice(" ", 0).to_int()
+
+
+# --- a person at the PC
+
+
+func middle() -> Vector2:
+	return (get_viewport().get_visible_rect().size / 2.0).round()
+
+
+func frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+
+func wait(seconds: float) -> void:
+	await get_tree().create_timer(seconds).timeout
+
+
+func until(done: Callable, seconds := 8.0) -> void:
+	var t := Time.get_ticks_msec()
+	await frames(2)
+	while not done.call() and Time.get_ticks_msec() - t < seconds * 1000.0:
+		await get_tree().process_frame
+
+
+func send(e: InputEvent) -> void:
+	Input.parse_input_event(e)
+	Input.flush_buffered_events()
+	await frames(2)
+
+
+var _at := Vector2.ZERO
+
+
+func mouse_to(at: Vector2, held := 0) -> void:
+	var e := InputEventMouseMotion.new()
+	var by := get_window().content_scale_factor
+	e.position = at * by
+	e.global_position = e.position
+	e.relative = (at - _at) * by
+	e.screen_relative = e.relative
+	e.button_mask = held
+	_at = at
+	await send(e)
+
+
+func press_at(button: MouseButton, at: Vector2, down: bool, ctrl := false) -> void:
+	await mouse_to(at)
+	var e := InputEventMouseButton.new()
+	e.button_index = button
+	e.pressed = down
+	e.factor = 1.0
+	e.ctrl_pressed = ctrl
+	e.position = at * get_window().content_scale_factor
+	e.global_position = e.position
+	await send(e)
+
+
+func drag(button: MouseButton, from: Vector2, to: Vector2) -> void:
+	await press_at(button, from, true)
+	for i in range(1, 11):
+		await mouse_to(from.lerp(to, i / 10.0))
+	await press_at(button, to, false)
+
+
+func wheel(button: MouseButton, ctrl := false) -> void:
+	await press_at(button, middle(), true, ctrl)
+	await press_at(button, middle(), false, ctrl)
+
+
+func click_on(c: Control) -> void:
+	var at := c.get_global_rect().get_center()
+	await press_at(MOUSE_BUTTON_LEFT, at, true)
+	await press_at(MOUSE_BUTTON_LEFT, at, false)
+
+
+func key(code: Key, down: bool) -> void:
+	var e := InputEventKey.new()
+	e.keycode = code
+	e.physical_keycode = code
+	e.pressed = down
+	await send(e)
+
+
+func tap(code: Key) -> void:
+	await key(code, true)
+	await key(code, false)
+
+
+func hold(code: Key, seconds: float) -> void:
+	await key(code, true)
+	await wait(seconds)
+	await key(code, false)
+
+
+func shot(name_: String) -> void:
+	await wait(0.25)
+	var rests := OS.low_processor_usage_mode
+	OS.low_processor_usage_mode = false # otherwise there may be no next frame
+	await RenderingServer.frame_post_draw
+	OS.low_processor_usage_mode = rests
+	get_viewport().get_texture().get_image().save_png(folder.path_join(name_ + ".png"))

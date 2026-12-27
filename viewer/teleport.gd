@@ -42,3 +42,35 @@ func aim(from: Vector3, direction: Vector3) -> Dictionary:
 		points.push_back(q)
 		p = q
 	return { "points": points, "hit": p, "valid": false }
+
+
+## Where a straight line, such as the one below the mouse, first meets a floor from above, or null.
+func floor_along(from: Vector3, direction: Vector3) -> Variant:
+	var best := INF
+	for level in _levels:
+		if direction.y < -0.001 and from.y > level:
+			best = minf(best, (level - from.y) / direction.y)
+	return from + direction * best if best < INF else null
+
+
+## The free place closest to `p` on its storey and at most `reach` away, or null.
+func nearest(p: Vector3, reach: float) -> Variant:
+	var at := Vector3(p.x, level_below(p.y), p.z)
+	if allowed(at):
+		return at
+	var best: Variant = null
+	for c: Vector3i in _cells:
+		var spot := Vector3((c.x + 0.5) * _cell, c.y / 100.0, (c.z + 0.5) * _cell)
+		if absf(spot.y - at.y) < 0.01 and spot.distance_to(at) < reach:
+			reach = spot.distance_to(at)
+			best = spot
+	return best
+
+
+## The floor of the storey that a height belongs to.
+func level_below(y: float) -> float:
+	var best := -INF
+	for level in _levels:
+		if level <= y + 0.05:
+			best = maxf(best, level)
+	return best if best > -INF else Array(_levels).min()

@@ -8,6 +8,8 @@ uniform highp sampler2D position_tex : filter_nearest; // xyz, opacity
 uniform highp sampler2D rotation_tex : filter_nearest; // quaternion xyzw
 uniform highp sampler2D scale_tex : filter_nearest;    // standard deviations
 uniform highp sampler2D color_tex : filter_nearest;
+uniform float gain = 1.0;      // brightness
+uniform float ceiling = 1e9;   // splats above this height are left out, to look into a room from outside
 
 varying vec2 corner;
 varying flat vec4 tint;
@@ -34,7 +36,7 @@ void vertex() {
 	vec3 v = (MODELVIEW_MATRIX * vec4(center.xyz, 1.0)).xyz;
 	vec4 clip = PROJECTION_MATRIX * vec4(v, 1.0);
 	POSITION = vec4(0.0, 0.0, 2.0, 1.0); // outside: culled
-	if (v.z < -0.05 && abs(clip.x) < clip.w * 1.3 && abs(clip.y) < clip.w * 1.3) {
+	if (v.z < -0.05 && center.y < ceiling && abs(clip.x) < clip.w * 1.3 && abs(clip.y) < clip.w * 1.3) {
 		mat3 m = mat3(MODELVIEW_MATRIX) * to_mat(texelFetch(rotation_tex, at, 0));
 		vec3 s = texelFetch(scale_tex, at, 0).xyz;
 		mat3 ms = mat3(m[0] * s.x, m[1] * s.y, m[2] * s.z);
@@ -54,7 +56,7 @@ void vertex() {
 		corner = VERTEX.xy * 2.8;
 		vec2 px = major * corner.x + minor * corner.y;
 		POSITION = vec4(clip.xy + px / VIEWPORT_SIZE * 2.0 * clip.w, clip.zw);
-		tint = vec4(texelFetch(color_tex, at, 0).rgb, center.w);
+		tint = vec4(texelFetch(color_tex, at, 0).rgb * gain, center.w);
 	}
 }
 

@@ -58,7 +58,29 @@ cargo run -- view demo/room.holo
 `cargo run -- view` without a file lists all finished scans from `data/scans` to choose from. This needs
 Godot 4.7 in the path.
 
-In the window: WASD to walk, right mouse button to look around, left click to teleport.
+## Viewer on the PC
+
+The first page shows all scans with a picture. A file can also be dropped into the window.
+
+| | |
+| --- | --- |
+| Drag with the left button | Pull the picture along |
+| Drag with the right button | Look around, as in a game (`F` does it without a button) |
+| Click on the floor or a thing | Go there |
+| WASD or arrows, Shift, wheel | Walk, faster, one step |
+| Q and E | Lower and higher |
+| 1, 2, 3 | Walk, fly, overview from above with the ceiling cut away. A click in the overview steps into the room |
+| M, P | Measure distances, save a picture |
+| H, Esc | All keys, back |
+
+A gamepad works as well. The settings (at the upper right) hold V-Sync, a frame limit, field of view, resolution, number
+of splats, brightness, speed, eye height, the mouse and more. They are kept in `viewer.cfg` in the user folder of Godot
+(`%APPDATA%/Godot/app_userdata/HoloFlat`), like the pictures for the first page.
+
+While nothing moves, nothing is drawn. If the graphics card is too slow for a smooth movement, the viewer draws fewer
+pixels while the camera moves and all of them as soon as it stands still.
+
+![Overview with settings](docs/overview.png)
 
 ## PC program
 
@@ -185,8 +207,8 @@ it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all cor
 
 `cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
 
-`viewer/tests/ui_shots.gd` and `viewer/tests/flow.gd` test the headset menu on the desktop. The first
-lines of each file say how to start it.
+`viewer/tests/ui_shots.gd` and `viewer/tests/flow.gd` test the headset menu on the desktop, `viewer/tests/desktop.gd`
+uses the viewer on the PC with mouse and keyboard. The first lines of each file say how to start it.
 
 ## License
 

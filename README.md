@@ -31,8 +31,10 @@ The rest of this page is for building everything yourself.
 - [Brush](https://github.com/ArthurBrussee/brush) 0.3.0 as `tools/brush/brush_app.exe` or `brush_app` in the
   path, for photorealistic results. Without it, only the built-in quick preview is available.
 - [COLMAP](https://github.com/colmap/colmap/releases) 4.2 unpacked as `tools/colmap`, so that there is a
-  `tools/colmap/bin/colmap.exe`. Optional, but it makes scans clearly sharper. The version without CUDA is
-  enough, it runs on the processor. `HOLOFLAT_COLMAP` can name another place, and `colmap` in the path works too.
+  `tools/colmap/bin/colmap.exe`. Optional, but without it nothing corrects the drift of the headset, and scans are
+  clearly less sharp. With an NVIDIA card (driver 580 or newer) take the version with CUDA, which finds and compares the
+  details on the card. Otherwise the version without CUDA is enough. `HOLOFLAT_COLMAP_GPU=0` keeps it on the processor.
+  `HOLOFLAT_COLMAP` can name another place, and `colmap` in the path works too.
 - A Quest 3 for your own scans. The demo below works without one.
 
 ## Project layout
@@ -83,7 +85,29 @@ of splats, brightness, speed, eye height, the mouse and more. They are kept in `
 While nothing moves, nothing is drawn. If the graphics card is too slow for a smooth movement, the viewer draws fewer
 pixels while the camera moves and all of them as soon as it stands still.
 
+### Repair the picture with NVIDIA Fixer
+
+[Fixer](https://github.com/nv-tlabs/Fixer) is a neural network that repairs pictures of splats: streaks, blurred edges and
+haze, above all beside the places where photos were taken. "Repair with NVIDIA Fixer" in the settings turns it on. The
+switch is grey without an NVIDIA graphics card with at least 6 GB.
+
+The first time, the viewer asks and then loads about 8 GB: Python and PyTorch, and the model directly from NVIDIA. Afterwards
+it takes about 9 GB in the folder `fixer` beside `data`. Take that folder along to a new version of HoloFlat, and delete it
+to remove Fixer. `HOLOFLAT_FIXER` can name another folder. Finished parts are kept if the loading is interrupted. Pictures never leave the PC.
+
+It works while the camera stands still and on saved pictures. A moment after a stop the repair fades in, and the next
+movement takes it away. Fixer guesses what is missing, so do not rely on it for details or measurements. The model has
+[its own licence](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
+
 ![Overview with settings](docs/overview.png)
+
+#### In new scans
+
+"Repair with NVIDIA Fixer" at "Quality of new scans" > "Adjust" in the window of the PC program, or `process --fixer`, lets
+Fixer help with the scan itself. Before the last steps the PC draws views from beside the photos, Fixer repairs them, and
+the computation goes on with them as with photos, only that they count less. It is off at first, and an attempt: in tests
+floors became a little calmer, but the scans did not come closer to photos they had not seen. If Fixer fails, the scan is
+finished without it. The one in the viewer helps more, and both use the same files.
 
 ## PC program
 
@@ -92,9 +116,14 @@ shows the IP address, pairing code, transfer, computation, graphics card and fin
 stay open as long as the headset needs the PC. `cargo run -- serve` starts the same server without a
 window. Only one of the two can run at a time.
 
-Before each computation the PC repairs the recording. Depth maps and, with COLMAP, the photos correct
-the drift of the headset tracking, and differences in brightness between the photos are evened out. A
-correction that fails or does not help is left out. The activity list says what was done.
+Before each computation the PC repairs the recording. A correction that fails or does not help is left out, and the
+activity list says what was done:
+
+- With COLMAP, the photos correct the drift of the headset, also where it lost its place for some seconds.
+- The depth maps check each other. Beyond about 1.5 metres the sensor likes to make up bare walls in front of the real
+  one. Where most of the others look right through, the measurement is left out.
+- Differences in brightness between the photos and the dark corners of the lenses are evened out. Otherwise they become
+  clouds in front of white walls.
 
 After 70% of the steps the PC removes haze: splats in the air, where the depth sensor looked right through. From the
 places of the photos they are hardly visible, from everywhere else they are a veil. What is missing afterwards, mostly on

@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
     for a in &args[1..] {
         rec = even.clone();
         if a.starts_with("plain") {
-            rec.images.iter_mut().for_each(|f| f.gain = [1.0; 3]);
+            rec.images.iter_mut().for_each(|f| (f.gain, f.shade) = ([1.0; 3], Default::default()));
         }
         let v: Vec<&str> = a.split(':').collect();
         let growth: u32 = v[3].parse()?;

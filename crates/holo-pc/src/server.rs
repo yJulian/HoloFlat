@@ -1,6 +1,7 @@
 //! HTTP interface for the headset: upload recordings, start jobs, stream finished scans.
 
 use crate::backend::{Backend, Job};
+use crate::fixer::{Fixer, Repairer};
 use crate::recording::{allowed_file, Session};
 use crate::usb::Cable;
 use anyhow::{Context, Result};
@@ -71,6 +72,9 @@ struct Settings {
     /// Numbers chosen by hand, instead of those of the quality.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     custom: Option<Effort>,
+    /// Whether NVIDIA Fixer takes part.
+    #[serde(default)]
+    fixer: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -189,6 +193,7 @@ struct Queued {
     backend: Arc<dyn Backend>,
     max_splats: u32,
     steps: u32,
+    fixer: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -318,21 +323,29 @@ impl App {
 
     /// Applies to every computation that is started from now on. Numbers chosen by hand are forgotten.
     pub fn set_quality(&self, quality: Quality) {
-        self.keep(Settings { quality, custom: None });
+        self.keep(|s| (s.quality, s.custom) = (quality, None));
     }
 
     /// Other numbers than those of the quality, for every computation that is started from now on.
     pub fn set_effort(&self, effort: Effort) {
-        let quality = self.quality();
-        self.keep(Settings { quality, custom: (effort != quality.effort()).then_some(effort) });
+        self.keep(|s| s.custom = (effort != s.quality.effort()).then_some(effort));
     }
 
-    fn keep(&self, settings: Settings) {
+    /// Whether NVIDIA Fixer repairs views from beside the photos for the next computation.
+    pub fn fixer(&self) -> bool {
+        self.settings.lock().unwrap().fixer
+    }
+
+    pub fn set_fixer(&self, on: bool) {
+        self.keep(|s| s.fixer = on);
+    }
+
+    fn keep(&self, change: impl FnOnce(&mut Settings)) {
         let mut s = self.settings.lock().unwrap();
-        *s = settings;
+        change(&mut s);
         let saved = serde_json::to_vec_pretty(&*s).map(|b| std::fs::write(self.data.join("settings.json"), b));
         if !matches!(saved, Ok(Ok(()))) {
-            self.note("The quality could not be saved and applies until the program is closed");
+            self.note("The settings could not be saved and apply until the program is closed");
         }
     }
 
@@ -493,7 +506,7 @@ impl App {
             jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
         }
         self.uploads.lock().unwrap().remove(&id);
-        self.queue.send(Queued { id, backend, max_splats, steps, cancel })?;
+        self.queue.send(Queued { id, backend, max_splats, steps, fixer: self.fixer(), cancel })?;
         Ok(status)
     }
 
@@ -541,7 +554,9 @@ impl App {
         };
         // A panic in one job must not take the worker down with it.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::process(q.backend.as_ref(), &job, &self.scan(&q.id))
+            let fixer = q.fixer.then(Fixer::default);
+            let fixer = fixer.as_ref().map(|f| f as &dyn Repairer);
+            crate::process_with(q.backend.as_ref(), &job, fixer, &self.scan(&q.id))
         }));
         self.set(&q.id, |v| {
             let s = &mut v.status;

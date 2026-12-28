@@ -8,7 +8,8 @@ HoloFlat for Windows, portable
 Nothing is installed. Recordings and scans are in the folder "data" beside the program, so the folder can be moved
 as a whole. To remove HoloFlat, delete it.
 
-Needed: Windows 10 or 11 with 64 bits and a graphics card with a current driver (NVIDIA, AMD or Intel).
+Needed: Windows 10 or 11 with 64 bits and a graphics card with a current driver (NVIDIA, AMD or Intel). With an NVIDIA
+card and driver 580 or newer, comparing the photos is faster as well.
 
 Recordings from another PC: "Recordings" > "Import" adds a .holoraw file, "Compute" starts the computation.
 
@@ -16,7 +17,11 @@ Only looking at a scan: viewer\HoloFlat-Viewer.exe is a program of its own. Copy
 and drop the scan on it. Mouse to look around, WASD to walk, wheel to zoom, Esc gives the mouse back. H shows all keys,
 and the settings are at the upper right. They are kept in %APPDATA%\Godot\app_userdata\HoloFlat.
 
-Update: unpack the new version and move your folder "data" into it.
+"Repair with NVIDIA Fixer" in these settings needs an NVIDIA card with at least 6 GB. It is not part of this folder: when it
+is turned on for the first time, HoloFlat asks and loads about 8 GB into the folder "fixer" beside "data". Delete that
+folder to remove it.
+
+Update: unpack the new version and move your folders "data" and "fixer" into it.
 
 "holoflat --help" in a terminal lists the commands. The folder "licenses" holds the licences of the parts: HoloFlat,
 Brush (https://github.com/ArthurBrussee/brush), COLMAP (https://github.com/colmap/colmap) and

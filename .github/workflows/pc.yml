@@ -119,6 +119,8 @@ jobs:
           $log
           if ($LASTEXITCODE -ne 0) { throw 'computing failed' }
           if ($log -notmatch 'Photos: \d+ of \d+ positions moved') { throw 'COLMAP did not run' }
+          # There is no NVIDIA card here, so this only shows that the right version is in.
+          if ((./tools/colmap/bin/colmap.exe -h 2>&1 | Out-String) -notmatch 'with CUDA') { throw 'COLMAP without CUDA' }
           ./tools/brush/brush_app.exe --version
           if ($LASTEXITCODE -ne 0) { throw 'Brush does not start' }
           ./holoflat.exe info try/room.holo

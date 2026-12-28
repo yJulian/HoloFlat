@@ -3,6 +3,7 @@ mod console;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use holo_pc::backend::{self, Backend, Job};
+use holo_pc::fixer::{Fixer, Repairer};
 use holo_pc::server::{self, Quality};
 use holo_pc::{lan, raw, usb};
 use std::fs::File;
@@ -90,6 +91,10 @@ enum Cmd {
         /// Use positions and colours exactly as recorded and keep the haze, to compare
         #[arg(long)]
         raw: bool,
+        /// Let NVIDIA Fixer repair views from beside the photos and compute the last steps with them. Needs an NVIDIA
+        /// graphics card, and that Fixer was loaded in the window or in the settings of the viewer
+        #[arg(long, conflicts_with = "raw")]
+        fixer: bool,
     },
     /// Pack a finished splat PLY from another program
     Import {
@@ -149,7 +154,11 @@ fn main() -> Result<()> {
             serve(backend::load(cli.backends.as_deref())?, data, bind, port, quality)
         }
         Cmd::View { file, data, viewer, godot } => holo_pc::view(file.as_deref(), &data, &viewer, &godot),
-        Cmd::Process { recording, output, backend, max_splats, steps, holdout, raw } => {
+        Cmd::Process { recording, output, backend, max_splats, steps, holdout, raw, fixer } => {
+            let fixer = fixer.then(Fixer::default);
+            if let Some(f) = &fixer {
+                f.check().context("NVIDIA Fixer cannot be used")?;
+            }
             let list = backend::load(cli.backends.as_deref())?;
             let b = list.iter().find(|b| b.id() == backend).with_context(|| format!("there is no backend '{backend}'"))?;
             let job = Job {
@@ -163,7 +172,7 @@ fn main() -> Result<()> {
                 note: console::notes(),
                 cancel: console::cancel_when_stopped()?,
             };
-            let m = holo_pc::process(b.as_ref(), &job, &output)?;
+            let m = holo_pc::process_with(b.as_ref(), &job, fixer.as_ref().map(|f| f as &dyn Repairer), &output)?;
             eprintln!();
             println!("{}: {} splats in {} chunks", output.display(), m.splat_count, m.chunks.len());
             Ok(())

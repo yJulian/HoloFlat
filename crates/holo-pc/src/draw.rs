@@ -44,6 +44,12 @@ impl View {
         (-p.z >= 0.05).then(|| (self.c + self.f * Vec2::new(p.x, -p.y) / -p.z, -p.z))
     }
 
+    /// What is seen at a place in the picture, at this distance along the viewing axis.
+    pub fn point(&self, at: Vec2, z: f32) -> Vec3 {
+        let d = (at - self.c) / self.f;
+        self.pose.position() + self.pose.rotation() * Vec3::new(d.x, -d.y, -1.0) * z
+    }
+
     /// Index of the pixel and distance of each point that is in the picture.
     pub fn points<'a>(&'a self, points: impl Iterator<Item = Vec3> + 'a) -> impl Iterator<Item = Option<(usize, f32)>> + 'a {
         let (turn, size) = (self.turn(), Vec2::new(self.w as f32, self.h as f32));

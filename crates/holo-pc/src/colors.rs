@@ -1,10 +1,11 @@
-//! Evens out exposure and white balance. The cameras adapt to what they see, so the same wall is
-//! brighter in one photo than in the next. A trainer explains that with fog in front of the wall.
-//! The depth maps tell which spots two photos share, and those must have the same colour.
+//! Evens out exposure, white balance and the dark corners of the lenses. The cameras adapt to what they see, so the
+//! same wall is brighter in one photo than in the next, and it is darker in the corner of a photo than in the middle. A
+//! trainer explains that with fog in front of the wall. The depth maps tell which spots two photos share, and those
+//! must have the same colour.
 
-use crate::recording::{DepthFrame, ImageFrame, Recording};
+use crate::recording::{DepthFrame, ImageFrame, Recording, Shade};
 use anyhow::{ensure, Context, Result};
-use glam::Vec3;
+use glam::{DMat3, DVec3, Vec3};
 
 /// Photos are averaged over squares of this many pixels, so noise and small errors do not matter.
 const SQUARE: u32 = 8;
@@ -17,6 +18,12 @@ const ROUNDS: usize = 60;
 const TYPICAL: f32 = 0.06;
 /// How many spots it takes to outweigh the assumption that a photo is right as it is.
 const TRUST: f32 = 4.0;
+/// The Quest 3 cameras, nearly the same for both eyes and in three recordings, by day and at night. 11 to 15% of the
+/// light is missing in the corners.
+const QUEST_3: Shade =
+    Shade([Vec3::new(-0.358, -0.276, -0.243), Vec3::new(0.369, 0.229, 0.148), Vec3::new(-0.165, -0.088, -0.020)]);
+/// Counts like this many spots for each lens, so it only matters where a recording tells little.
+const LENS_TRUST: f32 = 100.0;
 
 pub struct Report {
     /// Typical difference between two photos of the same spot, 0.1 for 10 percent.
@@ -98,7 +105,59 @@ impl Map<'_> {
     }
 }
 
-/// Sets `gain` of every photo.
+/// A spot in a photo.
+struct Sight {
+    photo: usize,
+    /// Logarithm of the colour.
+    color: Vec3,
+    /// See `ImageFrame::off_centre`.
+    off: f32,
+}
+
+/// What changes the colours, as logarithms: the camera for a photo as a whole, and its lens towards the corners.
+struct Light {
+    photos: Vec<Vec3>,
+    lenses: [Shade; 2],
+    /// Lens of each photo.
+    lens: Vec<usize>,
+}
+
+impl Light {
+    fn corner(&self, s: &Sight) -> Vec3 {
+        self.lenses[self.lens[s.photo]].at(s.off)
+    }
+
+    fn at(&self, s: &Sight) -> Vec3 {
+        self.photos[s.photo] + self.corner(s)
+    }
+}
+
+/// Finds the three factors of a lens for one colour with the least squares.
+#[derive(Clone, Copy)]
+struct Corners(DMat3, DVec3);
+
+impl Corners {
+    /// As if spots had been seen through the known lens everywhere between the middle and the corner.
+    fn new(color: usize) -> Self {
+        let mut fit = Self(DMat3::IDENTITY * 1e-6, DVec3::ZERO);
+        (1..=10).map(|i| i as f32 * 0.11).for_each(|r| fit.add(r, QUEST_3.at(r)[color], LENS_TRUST / 10.0));
+        fit
+    }
+
+    fn add(&mut self, off: f32, light: f32, weight: f32) {
+        let r = off as f64;
+        let powers = DVec3::new(r, r * r, r * r * r);
+        let v = powers * weight as f64;
+        self.0 += DMat3::from_cols(v * powers.x, v * powers.y, v * powers.z);
+        self.1 += v * light as f64;
+    }
+
+    fn solve(&self) -> Vec3 {
+        (self.0.inverse() * self.1).as_vec3()
+    }
+}
+
+/// Sets `gain` and `shade` of every photo.
 pub fn even_out(rec: &mut Recording, mut go_on: impl FnMut(f32) -> Result<()>) -> Result<Report> {
     ensure!(!rec.depths.is_empty() && rec.images.len() > 1, "there is nothing to compare");
     let maps: Vec<Map> =
@@ -106,10 +165,9 @@ pub fn even_out(rec: &mut Recording, mut go_on: impl FnMut(f32) -> Result<()>) -
     let every = maps.len().div_ceil(MAPS);
     let spots: Vec<Vec3> = maps.iter().step_by(every).flat_map(Map::spots).collect();
 
-    // Per spot: photo and logarithm of the colour there.
-    let mut seen: Vec<Vec<(usize, Vec3)>> = vec![vec![]; spots.len()];
-    for (i, f) in rec.images.iter().enumerate() {
-        go_on(i as f32 / rec.images.len() as f32)?;
+    let mut seen: Vec<Vec<Sight>> = spots.iter().map(|_| vec![]).collect();
+    for (photo, f) in rec.images.iter().enumerate() {
+        go_on(photo as f32 / rec.images.len() as f32)?;
         let small = Small::load(rec, f)?;
         let map = maps.iter().min_by_key(|m| m.f.t_ns.abs_diff(f.t_ns)).unwrap();
         if map.f.t_ns.abs_diff(f.t_ns) > 500_000_000 {
@@ -119,8 +177,9 @@ pub fn even_out(rec: &mut Recording, mut go_on: impl FnMut(f32) -> Result<()>) -
         for (spot, seen) in spots.iter().zip(&mut seen) {
             let p = inv * (*spot - pos);
             if p.z < -0.2 && map.sees(*spot) {
-                if let Some(c) = small.at(f.cx - f.fx * p.x / p.z, f.cy + f.fy * p.y / p.z) {
-                    seen.push((i, c));
+                let (u, v) = (f.cx - f.fx * p.x / p.z, f.cy + f.fy * p.y / p.z);
+                if let Some(color) = small.at(u, v) {
+                    seen.push(Sight { photo, color, off: f.off_centre(u, v) });
                 }
             }
         }
@@ -128,50 +187,71 @@ pub fn even_out(rec: &mut Recording, mut go_on: impl FnMut(f32) -> Result<()>) -
     seen.retain(|s| s.len() > 1);
     ensure!(seen.len() > 100, "the photos have too little in common");
 
-    // Taking turns: the colour of each spot from its photos, then the brightness of each photo from its spots.
-    let mut light = vec![Vec3::ZERO; rec.images.len()];
+    // Taking turns: the colour of each spot from its photos, then the lenses and the brightness of each photo from its
+    // spots.
     let weight = |r: Vec3| (Vec3::ONE + (r / TYPICAL) * (r / TYPICAL)).powf(-2.0);
-    let color_of = |s: &[(usize, Vec3)], light: &[Vec3], old: Option<Vec3>| {
+    let color_of = |s: &[Sight], light: &Light, old: Option<Vec3>| {
         let mut sum = (Vec3::ZERO, Vec3::splat(1e-6));
-        for (i, c) in s {
-            let v = *c - light[*i];
+        for s in s {
+            let v = s.color - light.at(s);
             let w = old.map_or(Vec3::ONE, |o| weight(v - o));
             sum = (sum.0 + v * w, sum.1 + w);
         }
         sum.0 / sum.1
     };
-    let spread = |light: &[Vec3]| {
+    let spread = |light: &Light| {
         let mut all: Vec<f32> = seen
             .iter()
             .flat_map(|s| {
                 let mean = color_of(s, light, None);
-                s.iter().map(move |(i, c)| (*c - light[*i] - mean).abs().element_sum() / 3.0)
+                s.iter().map(move |s| (s.color - light.at(s) - mean).abs().element_sum() / 3.0)
             })
             .collect();
         let mid = all.len() / 2;
         *all.select_nth_unstable_by(mid, f32::total_cmp).1 * 2.0
     };
+    let mut light = Light {
+        photos: vec![Vec3::ZERO; rec.images.len()],
+        lenses: Default::default(),
+        lens: rec.images.iter().map(|f| (f.cam == "right") as usize).collect(),
+    };
     let before = spread(&light);
+    light.lenses = [QUEST_3; 2];
     let mut colors: Vec<Vec3> = seen.iter().map(|s| color_of(s, &light, None)).collect();
     for round in 0..ROUNDS {
-        let mut sums = vec![(Vec3::ZERO, Vec3::splat(TRUST)); light.len()];
+        // Everything counts at first, since the differences may be large.
+        let trust = |r: Vec3| if round < 10 { Vec3::ONE } else { weight(r) };
+        let mut fits = [[0, 1, 2].map(Corners::new); 2];
         for (s, color) in seen.iter().zip(&colors) {
-            for (i, c) in s {
-                // Everything counts at first, since the differences may be large.
-                let w = if round < 10 { Vec3::ONE } else { weight(*c - light[*i] - *color) };
-                sums[*i] = (sums[*i].0 + (*c - *color) * w, sums[*i].1 + w);
+            for s in s {
+                let (rest, w) = (s.color - *color - light.photos[s.photo], trust(s.color - *color - light.at(s)));
+                let fit = &mut fits[light.lens[s.photo]];
+                (0..3).for_each(|c| fit[c].add(s.off, rest[c], w[c]));
             }
         }
-        light.iter_mut().zip(&sums).for_each(|(l, s)| *l = s.0 / s.1);
+        for (lens, fit) in light.lenses.iter_mut().zip(&fits) {
+            let [r, g, b] = fit.map(|f| f.solve());
+            *lens = Shade(std::array::from_fn(|power| Vec3::new(r[power], g[power], b[power])));
+        }
+        let mut sums = vec![(Vec3::ZERO, Vec3::splat(TRUST)); light.photos.len()];
+        for (s, color) in seen.iter().zip(&colors) {
+            for s in s {
+                let w = trust(s.color - *color - light.at(s));
+                let sum = &mut sums[s.photo];
+                *sum = (sum.0 + (s.color - *color - light.corner(s)) * w, sum.1 + w);
+            }
+        }
+        light.photos.iter_mut().zip(&sums).for_each(|(l, s)| *l = s.0 / s.1);
         for (s, color) in seen.iter().zip(&mut colors) {
             *color = color_of(s, &light, (round >= 10).then_some(*color));
         }
     }
     let after = spread(&light);
     // The room as a whole keeps its brightness.
-    let mean = light.iter().sum::<Vec3>() / light.len() as f32;
-    for (f, l) in rec.images.iter_mut().zip(&light) {
-        f.gain = (mean - *l).exp().clamp(Vec3::splat(0.5), Vec3::splat(2.0)).to_array();
+    let mean = light.photos.iter().sum::<Vec3>() / light.photos.len() as f32;
+    for (i, f) in rec.images.iter_mut().enumerate() {
+        f.gain = (mean - light.photos[i]).exp().clamp(Vec3::splat(0.5), Vec3::splat(2.0)).to_array();
+        f.shade = light.lenses[light.lens[i]];
     }
     Ok(Report { before, after })
 }
@@ -180,21 +260,33 @@ pub fn even_out(rec: &mut Recording, mut go_on: impl FnMut(f32) -> Result<()>) -
 mod tests {
     use super::*;
 
-    /// Darkens every photo of the artificial room differently and expects exactly that back.
+    /// Darkens every photo of the artificial room differently and all of them towards the corners, and expects exactly
+    /// that back.
     #[test]
     fn finds_out_how_bright_each_photo_is() {
         let dir = std::env::temp_dir().join(format!("holoflat-colors-{}", std::process::id()));
         crate::demo::write(&dir, 45).unwrap();
         let mut rec = Recording::load(&dir).unwrap();
-        let given = |i: usize| Vec3::new(0.95, 0.85, 0.8) - 0.25 * Vec3::splat((i * 7 % 10) as f32 / 10.0);
+        let lens = Shade([Vec3::new(-0.16, -0.12, -0.08), Vec3::ZERO, Vec3::ZERO]); // not the one of the Quest 3
+        let given = |i: usize, f: &ImageFrame, u: f32, v: f32| {
+            let photo = Vec3::new(0.95, 0.85, 0.8) - 0.25 * Vec3::splat((i * 7 % 10) as f32 / 10.0);
+            photo * lens.at(f.off_centre(u, v)).exp()
+        };
         for (i, f) in rec.images.iter().enumerate() {
             let mut img = image::open(dir.join(&f.file)).unwrap().to_rgb8();
-            img.pixels_mut().for_each(|p| (0..3).for_each(|c| p.0[c] = (p.0[c] as f32 * given(i)[c]) as u8));
+            for (x, y, p) in img.enumerate_pixels_mut() {
+                let light = given(i, f, x as f32 + 0.5, y as f32 + 0.5);
+                (0..3).for_each(|c| p.0[c] = (p.0[c] as f32 * light[c] + 0.5) as u8);
+            }
             img.save(dir.join(&f.file)).unwrap();
         }
         let r = even_out(&mut rec, |_| Ok(())).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        let all: Vec<Vec3> = rec.images.iter().enumerate().map(|(i, f)| Vec3::from(f.gain) * given(i)).collect();
+        let places = (0..25).map(|k| (48.0 + (k % 5) as f32 * 96.0, 48.0 + (k / 5) as f32 * 96.0));
+        let all: Vec<Vec3> = places
+            .flat_map(|(u, v)| rec.images.iter().enumerate().map(move |(i, f)| (i, f, u, v)))
+            .map(|(i, f, u, v)| f.evened(u, v) * given(i, f, u, v))
+            .collect();
         let mean = all.iter().sum::<Vec3>() / all.len() as f32;
         let off = all.iter().map(|v| (*v / mean - 1.0).abs().max_element()).fold(0.0, f32::max);
         println!("{} -> {}, off by up to {off}", r.before, r.after);

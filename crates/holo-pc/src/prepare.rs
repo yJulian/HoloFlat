@@ -1,14 +1,14 @@
-//! Repairs a recording before it is computed: where the photos were taken from, and how bright they
-//! are. No step may make a scan impossible, so each one that fails or does not help is left out.
+//! Repairs a recording before it is computed: where the photos were taken from, what the depth sensor invented, and how
+//! bright the photos are. No step may make a scan impossible, so each one that fails or does not help is left out.
 
-use crate::backend::Job;
+use crate::backend::{brief, Job};
 use crate::recording::Recording;
-use crate::{align, colors, photos};
+use crate::{colors, depth, photos};
 use anyhow::Result;
 
 pub fn run(rec: &mut Recording, job: &Job) -> Result<()> {
-    depth_maps(rec, job)?;
     photos(rec, job)?;
+    depth_maps(rec, job)?;
     colors(rec, job)
 }
 
@@ -21,40 +21,46 @@ fn attempt(rec: &mut Recording, job: &Job, step: impl FnOnce(&mut Recording) -> 
         Ok(text) => (job.note)(&text),
         Err(e) => {
             *rec = before;
-            // Of the output of a program only the end tells what went wrong.
-            let text = format!("{e:#}");
-            let (first, last) = (text.lines().next().unwrap_or_default(), text.lines().last().unwrap_or_default());
-            let more = if first == last { String::new() } else { format!(" {last}") };
-            (job.note)(&format!("Correction left out: {first}{more}"));
+            (job.note)(&format!("Correction left out: {}", brief(&e)));
         }
     }
     Ok(())
 }
 
-pub fn depth_maps(rec: &mut Recording, job: &Job) -> Result<()> {
-    if rec.depths.len() < 2 {
-        return Ok(());
-    }
-    attempt(rec, job, |rec| {
-        let r = align::align(rec, |p| {
-            job.check()?;
-            (job.progress)(0.0, &format!("Correcting positions from the depth maps, {:.0}%", p * 100.0));
-            Ok(())
-        })?;
-        anyhow::ensure!(r.pairs > 0 && r.after < r.before, "the depth maps already fit together");
-        let [shift, before, after] = [r.largest_shift, r.before, r.after].map(|v| v * 100.0);
-        Ok(format!("Depth maps: positions moved by up to {shift:.1} cm, surfaces {after:.2} instead of {before:.2} cm apart"))
-    })
-}
-
+/// Straight from the positions of the headset. Laying the depth maps onto each other first makes them worse, since the
+/// sensor is only right to some centimetres.
 pub fn photos(rec: &mut Recording, job: &Job) -> Result<()> {
     let Some(colmap) = photos::program() else { return Ok(()) };
     attempt(rec, job, |rec| {
         let r = photos::refine(rec, &colmap, job)?;
         anyhow::ensure!(r.error < 1.5, "the photos do not fit together ({:.1} pixels)", r.error);
-        let shift = r.largest_shift * 100.0;
-        let (n, all) = (r.photos, rec.images.len());
-        Ok(format!("Photos: {n} of {all} positions moved by up to {shift:.1} cm, {} details {:.2} pixels off", r.details, r.error))
+        let (n, all, details, error) = (r.photos, rec.images.len(), r.details, r.error);
+        let (shift, percent) = (r.largest_shift * 100.0, (r.larger - 1.0) * 100.0);
+        let moved = format!("Photos: {n} of {all} positions moved by up to {shift:.1} cm");
+        let size = match percent {
+            p if p >= 0.05 => format!(", room {p:.1}% larger"),
+            p if p <= -0.05 => format!(", room {:.1}% smaller", -p),
+            _ => String::new(),
+        };
+        Ok(format!("{moved}, {details} details {error:.2} pixels off{size}"))
+    })
+}
+
+pub fn depth_maps(rec: &mut Recording, job: &Job) -> Result<()> {
+    if rec.depths.is_empty() {
+        return Ok(());
+    }
+    attempt(rec, job, |rec| {
+        let wrong = 100.0 * depth::check(rec, |p| {
+            job.check()?;
+            (job.progress)(0.0, &format!("Comparing the depth maps, {:.0}%", p * 100.0));
+            Ok(())
+        })?;
+        Ok(if wrong < 0.05 {
+            "Depth maps: they agree with each other".into()
+        } else {
+            format!("Depth maps: {wrong:.1}% left out, others look right through there")
+        })
     })
 }
 

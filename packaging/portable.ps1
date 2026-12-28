@@ -39,7 +39,7 @@ function Get-Unpacked([string]$Name, [string]$Url, [string]$Sha256) {
 
 New-Item -ItemType Directory -Force $Cache, $Out | Out-Null
 $brush = Get-Unpacked 'brush' 'https://github.com/ArthurBrussee/brush/releases/download/v0.3.0/brush-app-x86_64-pc-windows-msvc.zip' 'b68e3e9cf052d51bf3ee30776fa5a364de7f2ba13b58443128ff797bb7bcfcd6'
-$colmap = Get-Unpacked 'colmap' 'https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-nocuda.zip' 'c493d88cb4a43f21afba42cb55bf786e5434a0420e73db0ba1454c5d8b3686ae'
+$colmap = Get-Unpacked 'colmap' 'https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-cuda.zip' 'e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881'
 $godot = Get-Unpacked 'godot' 'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip' '731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953'
 
 # Of the templates only one file is needed, but they are 1.3 GB. With _sc_ beside it, Godot keeps to its own folder.
@@ -88,9 +88,11 @@ if (-not (Test-Path $viewer)) { throw 'the viewer was not exported' }
 Copy-Item $viewer $Out
 
 Copy-Item (Get-ChildItem $brush -Recurse -Filter 'brush_app.exe' | Select-Object -First 1).FullName "$app/tools/brush"
-# More than a hundred test programs come with COLMAP, and its window is not needed either.
+# More than a hundred test programs come with COLMAP, and its window is not needed either. The version with CUDA also runs
+# without an NVIDIA card. It differs only in colmap.exe and in the CUDA part of the ONNX Runtime. That one is 336 MB, and
+# only details found by neural networks need it.
 $bin = Split-Path (Get-ChildItem $colmap -Recurse -Filter 'colmap.exe' | Select-Object -First 1).FullName
-Copy-Item "$bin/colmap.exe", "$bin/*.dll" "$app/tools/colmap/bin"
+Copy-Item "$bin/colmap.exe", "$bin/*.dll" "$app/tools/colmap/bin" -Exclude 'onnxruntime_providers_cuda.dll'
 # COLMAP was built with Visual C++ 14.5x and does not run with an older runtime.
 $runtime = "$env:SystemRoot/System32"
 $have = [version](Get-Item "$runtime/msvcp140.dll").VersionInfo.FileVersionRaw
@@ -103,6 +105,7 @@ Copy-Item LICENSE "$app/licenses/HoloFlat.txt"
 Copy-Item (Get-ChildItem $brush -Recurse -Filter 'LICENSE*' | Select-Object -First 1).FullName "$app/licenses/Brush.txt"
 foreach ($l in @(
         @('COLMAP.txt', 'https://raw.githubusercontent.com/colmap/colmap/4.2.1/COPYING.txt'),
+        @('SiftGPU.txt', 'https://raw.githubusercontent.com/colmap/colmap/4.2.1/src/thirdparty/SiftGPU/LICENSE'),
         @('Godot.txt', 'https://raw.githubusercontent.com/godotengine/godot/4.7.2-stable/LICENSE.txt'),
         @('Godot-parts.txt', 'https://raw.githubusercontent.com/godotengine/godot/4.7.2-stable/COPYRIGHT.txt'))) {
     Invoke-WebRequest $l[1] -OutFile "$app/licenses/$($l[0])"

@@ -8,9 +8,13 @@ use glam::Vec3;
 use holo_format::Splat;
 use std::sync::Mutex;
 
-/// Row by row from the top, colours from 0 to 1.
+/// As the camera would show it, with its dark corners. Row by row from the top, colours from 0 to 1.
 pub fn draw(splats: &[Splat], f: &ImageFrame) -> Vec<Vec3> {
-    picture(splats, &View::photo(f))
+    let mut drawn = picture(splats, &View::photo(f));
+    for (i, color) in drawn.iter_mut().enumerate() {
+        *color *= f.light((i as u32 % f.w) as f32 + 0.5, (i as u32 / f.w) as f32 + 0.5);
+    }
+    drawn
 }
 
 /// Mean similarity to the photos in decibels (PSNR); more is better, 1 dB is visible. The brightness of

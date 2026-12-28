@@ -1,12 +1,15 @@
 //! Raw recordings as the headset sends them. The layout is specified in docs/FORMAT.md.
 //! Coordinates: metres, right-handed, +Y up, cameras look along their local -Z (OpenXR).
 
+use crate::beside::Beside;
+use crate::draw::on_all_cores;
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use holo_format::{Kind, Spawn};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -53,10 +56,42 @@ pub struct ImageFrame {
     /// Factor for the colours that evens out exposure and white balance between the photos.
     #[serde(skip, default = "no_gain")]
     pub gain: [f32; 3],
+    #[serde(skip)]
+    pub shade: Shade,
 }
 
 fn no_gain() -> [f32; 3] {
     [1.0; 3]
+}
+
+/// How a lens darkens the picture towards the corners: factors for r, its square and its cube, with r from
+/// `ImageFrame::off_centre`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shade(pub [Vec3; 3]);
+
+impl Shade {
+    /// Logarithm of the light that gets through, 0 in the middle.
+    pub fn at(&self, r: f32) -> Vec3 {
+        let [a, b, c] = self.0;
+        ((c * r + b) * r + a) * r
+    }
+}
+
+impl ImageFrame {
+    /// Squared tangent of the angle between a pixel and the middle, 1.09 in the corners of a Quest 3.
+    pub fn off_centre(&self, u: f32, v: f32) -> f32 {
+        ((u - self.cx) / self.fx).powi(2) + ((v - self.cy) / self.fy).powi(2)
+    }
+
+    /// Share of the light that the lens lets through at a pixel, compared with the middle of the picture.
+    pub fn light(&self, u: f32, v: f32) -> Vec3 {
+        self.shade.at(self.off_centre(u, v)).exp()
+    }
+
+    /// What the colour at a pixel has to be multiplied with to be the same in all photos.
+    pub fn evened(&self, u: f32, v: f32) -> Vec3 {
+        Vec3::from(self.gain) / self.light(u, v)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,6 +104,15 @@ pub struct DepthFrame {
     pub tan: [f32; 4],
     #[serde(flatten)]
     pub pose: Pose,
+    /// Squares of `SQUARE` pixels, row by row, whose measurements are wrong according to the other depth maps. Empty
+    /// if all are right.
+    #[serde(skip)]
+    pub wrong: Vec<bool>,
+}
+
+impl DepthFrame {
+    /// Pixels on each side of the squares in `wrong`.
+    pub const SQUARE: u32 = 4;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +128,8 @@ pub struct Recording {
     pub session: Session,
     pub images: Vec<ImageFrame>,
     pub depths: Vec<DepthFrame>,
+    /// Repaired views, which the computation takes like photos.
+    pub beside: Vec<Beside>,
 }
 
 /// Brush 0.3 refuses images of a few kilobytes ("early eof"), as photos of a bare wall can be.
@@ -132,14 +178,22 @@ impl Recording {
         ensure!(!images.is_empty(), "the recording contains no usable images");
         images.sort_by_key(|f| f.t_ns);
         depths.sort_by_key(|f| f.t_ns);
-        Ok(Self { dir: dir.into(), session, images, depths })
+        Ok(Self { dir: dir.into(), session, images, depths, beside: vec![] })
     }
 
-    /// Depth in millimetres, row 0 at the top, 0 = no measurement.
+    /// Depth in millimetres, row 0 at the top, 0 = no measurement or a wrong one.
     pub fn read_depth(&self, f: &DepthFrame) -> Result<Vec<u16>> {
         let raw = std::fs::read(self.dir.join(&f.file))?;
         ensure!(raw.len() == (f.w * f.h * 2) as usize, "{} has the wrong size", f.file);
-        Ok(raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
+        let mut depth: Vec<u16> = raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        let (w, side) = (f.w as usize, DepthFrame::SQUARE as usize);
+        for (square, _) in f.wrong.iter().enumerate().filter(|(_, wrong)| **wrong) {
+            let (x, y) = (square % w.div_ceil(side) * side, square / w.div_ceil(side) * side);
+            for row in depth.chunks_mut(w).skip(y).take(side) {
+                row[x..(x + side).min(w)].fill(0);
+            }
+        }
+        Ok(depth)
     }
 
     /// Takes every n-th photo out and returns them.
@@ -190,41 +244,71 @@ impl Recording {
         (list, spawn)
     }
 
+    /// Puts a photo into the folder of a dataset, evened out if that was worked out.
+    fn write_photo(&self, f: &ImageFrame, dir: &Path) -> Result<()> {
+        let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
+        // A link to the photo may be left from an earlier run; writing into it would change the photo.
+        let _ = std::fs::remove_file(&dest);
+        if f.gain != no_gain() || f.shade != Shade::default() {
+            let mut img = image::open(&src).with_context(|| f.file.clone())?.to_rgb8();
+            for (x, y, p) in img.enumerate_pixels_mut() {
+                let light = f.evened(x as f32 + 0.5, y as f32 + 0.5).to_array();
+                for (v, l) in p.0.iter_mut().zip(light) {
+                    *v = (*v as f32 * l + 0.5) as u8; // stops at 255 on its own
+                }
+            }
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 97).encode_image(&img)?;
+            let mut data = data.into_inner();
+            data.resize(data.len().max(MIN_IMAGE), 0);
+            std::fs::write(&dest, data)?;
+        } else if std::fs::metadata(&src)?.len() < MIN_IMAGE as u64 {
+            let mut data = std::fs::read(&src)?;
+            data.resize(MIN_IMAGE, 0);
+            std::fs::write(&dest, data)?;
+        } else if std::fs::hard_link(&src, &dest).is_err() {
+            std::fs::copy(&src, &dest)?;
+        }
+        Ok(())
+    }
+
     /// Writes `transforms.json` (nerfstudio layout), understood by Brush and gsplat-based
     /// trainers. Images are referenced in place, `init` is the starting point cloud.
     pub fn write_dataset(&self, dir: &Path) -> Result<()> {
         std::fs::create_dir_all(dir.join("images"))?;
+        let failed = Mutex::new(None);
+        on_all_cores(self.images.len(), |i| {
+            if let Err(e) = self.write_photo(&self.images[i], dir) {
+                failed.lock().unwrap().get_or_insert(e);
+            }
+        });
+        if let Some(e) = failed.into_inner().unwrap() {
+            return Err(e);
+        }
         let mut frames = Vec::new();
         for f in &self.images {
-            let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
-            if f.gain != no_gain() {
-                let mut img = image::open(&src).with_context(|| f.file.clone())?.to_rgb8();
-                for p in img.pixels_mut() {
-                    for (v, g) in p.0.iter_mut().zip(f.gain) {
-                        *v = (*v as f32 * g + 0.5) as u8; // stops at 255 on its own
-                    }
-                }
-                let mut data = std::io::Cursor::new(Vec::new());
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 97).encode_image(&img)?;
-                let mut data = data.into_inner();
-                data.resize(data.len().max(MIN_IMAGE), 0);
-                // A link to the photo may be left from an earlier run; writing into it would change the photo.
-                let _ = std::fs::remove_file(&dest);
-                std::fs::write(&dest, data)?;
-            } else {
-                let _ = std::fs::remove_file(&dest);
-                if std::fs::metadata(&src)?.len() < MIN_IMAGE as u64 {
-                    let mut data = std::fs::read(&src)?;
-                    data.resize(MIN_IMAGE, 0);
-                    std::fs::write(&dest, data)?;
-                } else if std::fs::hard_link(&src, &dest).is_err() {
-                    std::fs::copy(&src, &dest)?;
-                }
-            }
             let m = Mat4::from_rotation_translation(f.pose.rotation(), f.pose.position()).transpose();
             frames.push(serde_json::json!({
                 "file_path": f.file, "w": f.w, "h": f.h,
                 "fl_x": f.fx, "fl_y": f.fy, "cx": f.cx, "cy": f.cy,
+                "transform_matrix": m.to_cols_array_2d(),
+            }));
+        }
+        // Brush multiplies the error of each pixel with the picture of the same name in "masks".
+        let _ = std::fs::remove_dir_all(dir.join("masks"));
+        if !self.beside.is_empty() {
+            std::fs::create_dir_all(dir.join("masks"))?;
+        }
+        for (i, b) in self.beside.iter().enumerate() {
+            let (name, v) = (format!("beside_{i:03}.png"), &b.view);
+            let mut data = std::fs::read(&b.picture)?;
+            data.resize(data.len().max(MIN_IMAGE), 0);
+            std::fs::write(dir.join("images").join(&name), data)?;
+            std::fs::copy(&b.weight, dir.join("masks").join(&name))?;
+            let m = Mat4::from_rotation_translation(v.pose.rotation(), v.pose.position()).transpose();
+            frames.push(serde_json::json!({
+                "file_path": format!("images/{name}"), "w": v.w, "h": v.h,
+                "fl_x": v.f.x, "fl_y": v.f.y, "cx": v.c.x, "cy": v.c.y,
                 "transform_matrix": m.to_cols_array_2d(),
             }));
         }

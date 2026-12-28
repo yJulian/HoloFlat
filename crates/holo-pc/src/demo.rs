@@ -100,7 +100,7 @@ pub fn write(dir: &Path, frames: u32) -> Result<()> {
         img.save(dir.join(&file))?;
         let f = Frame::Image(ImageFrame {
             file, t_ns, cam: "left".into(), w: iw, h: ih, fx: focal, fy: focal,
-            cx: iw as f32 / 2.0, cy: ih as f32 / 2.0, pose: cam, gain: [1.0; 3],
+            cx: iw as f32 / 2.0, cy: ih as f32 / 2.0, pose: cam, gain: [1.0; 3], shade: Default::default(),
         });
         writeln!(index, "{}", serde_json::to_string(&f)?)?;
 
@@ -118,7 +118,7 @@ pub fn write(dir: &Path, frames: u32) -> Result<()> {
         }
         let file = format!("depth/{i:06}.bin");
         std::fs::write(dir.join(&file), depth)?;
-        let f = Frame::Depth(DepthFrame { file, t_ns, w: dw, h: dh, tan, pose: sensor });
+        let f = Frame::Depth(DepthFrame { file, t_ns, w: dw, h: dh, tan, pose: sensor, wrong: vec![] });
         writeln!(index, "{}", serde_json::to_string(&f)?)?;
     }
     index.flush()?;
@@ -271,7 +271,8 @@ pub fn write_rough(dir: &Path, frames: u32) -> Result<()> {
                 image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 93).encode_image(&img)?;
                 let f = |pose| {
                     Frame::Image(ImageFrame {
-                        file: file.clone(), t_ns, cam: cam.into(), w: size, h: size, fx: focal, fy: focal, cx, cy, pose, gain: [1.0; 3],
+                        file: file.clone(), t_ns, cam: cam.into(), w: size, h: size, fx: focal, fy: focal, cx, cy, pose,
+                        gain: [1.0; 3], shade: Default::default(),
                     })
                 };
                 out.push((f(seen), f(truth)));
@@ -287,7 +288,7 @@ pub fn write_rough(dir: &Path, frames: u32) -> Result<()> {
             }
             let file = format!("depth/{i:06}.bin");
             std::fs::write(dir.join(&file), depth)?;
-            let f = |pose| Frame::Depth(DepthFrame { file: file.clone(), t_ns, w: ds, h: ds, tan, pose });
+            let f = |pose| Frame::Depth(DepthFrame { file: file.clone(), t_ns, w: ds, h: ds, tan, pose, wrong: vec![] });
             out.push((f(seen), f(truth)));
             lines.lock().unwrap().push((i, out));
         }

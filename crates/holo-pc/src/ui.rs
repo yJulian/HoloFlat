@@ -710,22 +710,50 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
 
 fn quality(ui: &mut Ui, app: &App) {
     card(ui, "Quality of new scans", |_| {}, |ui| {
-        let now = app.quality();
+        let (now, effort) = (app.quality(), app.effort());
+        let changed = effort != now.effort();
         ui.horizontal(|ui| {
             for q in Quality::ALL {
                 let clicked = if q == now { accent_button(ui, q.label()) } else { button(ui, q.label()) }.clicked();
-                if clicked && q != now {
+                if clicked && (q != now || changed) {
                     app.set_quality(q);
                 }
             }
         });
         let text = match now {
+            _ if changed => "Changed by hand. A click on a quality brings its own numbers back.",
             Quality::Fast => "For a first look, in about a third of the time.",
             Quality::Good => "Recommended for most rooms.",
             Quality::Best => "Finest details on the PC. Takes more than twice as long as Good.",
         };
-        ui.add(Label::new(RichText::new(text).size(12.5).color(WEAK)).wrap());
+        let hint = |ui: &mut Ui, text: &str| drop(ui.add(Label::new(RichText::new(text).size(12.5).color(WEAK)).wrap()));
+        hint(ui, text);
+        egui::CollapsingHeader::new("Adjust").default_open(changed).show_unindented(ui, |ui| {
+            let mut new = effort;
+            amount(ui, "Splats at most", &mut new.max_splats, 50_000..=10_000_000, 50_000);
+            amount(ui, "Steps", &mut new.steps, 1_000..=100_000, 1_000);
+            if new != effort {
+                app.set_effort(new);
+            }
+            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit, and the headset gets at most 200,000.");
+            if new.max_splats > 1_000_000 {
+                hint(ui, "To see more than 1,000,000, raise “Detail” in the settings of the viewer.");
+            }
+        });
     });
+}
+
+/// A number to drag or to type, with small steps at the lower end.
+fn amount(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>, step: u32) {
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok();
+    let number = egui::DragValue::new(value)
+        .range(range.clone())
+        .speed(step)
+        .custom_formatter(|v, _| thousands(v as u64))
+        .custom_parser(digits);
+    row(ui, |ui| ui.add(number), |ui| caption(ui, name));
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(egui::Slider::new(value, range).logarithmic(true).step_by(step.into()).trailing_fill(true).show_value(false));
 }
 
 fn gpu_card(ui: &mut Ui, g: &Gpu) {
@@ -1079,6 +1107,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
         assert!(cancelled);
         assert_eq!(state, JobState::Cancelled);
+    }
+
+    #[test]
+    fn slider_changes_the_numbers_and_a_quality_brings_its_own_back() {
+        let data = std::env::temp_dir().join(format!("holoflat-ui-quality-{}", std::process::id()));
+        let app = App::start(data.clone(), "secret".into(), vec![]).unwrap();
+        let before = server::Effort { max_splats: 300_000, steps: 10_000 };
+        app.set_effort(before);
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let click = |pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0)));
+                let input = egui::RawInput { screen_rect, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| quality(ui, &app));
+                out.textures_delta.clear();
+            }
+        };
+        // The exact height depends on the font, so click down the right end of the sliders, then down the buttons.
+        let find = |x: f32, done: &dyn Fn() -> bool| (0..600).step_by(3).any(|y| {
+            click(pos2(x, y as f32));
+            done()
+        });
+        let moved = find(283.0, &|| app.effort() != before);
+        let after = app.effort();
+        let back = find(100.0, &|| app.effort() == app.quality().effort());
+        drop(app);
+        let _ = std::fs::remove_dir_all(data);
+        assert!(moved && after.max_splats > 9_000_000 && after.steps == before.steps, "{after:?}");
+        assert!(back);
     }
 
     #[test]

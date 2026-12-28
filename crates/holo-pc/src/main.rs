@@ -244,7 +244,13 @@ async fn serve(
     for ip in lan::reachable(bind).main {
         println!("Address for the headset: {ip}");
     }
-    println!("Quality: {}\nPairing code: {}", app.quality().label(), app.pairing_code());
+    let (quality, effort) = (app.quality(), app.effort());
+    let changed = if effort == quality.effort() {
+        String::new()
+    } else {
+        format!(", changed to at most {} splats and {} steps", effort.max_splats, effort.steps)
+    };
+    println!("Quality: {}{changed}\nPairing code: {}", quality.label(), app.pairing_code());
     console::follow(&app);
     let result = tokio::select! {
         r = server::serve(app.clone(), listener, std::future::pending()) => r,

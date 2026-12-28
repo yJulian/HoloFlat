@@ -49,6 +49,8 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 ### 4. Training (F5, F6)
 - [x] Splat growth stops after 60% of the steps (no gain up to 200,000 splats, a small one beyond)
 - [x] Quality choice in the PC window, used when the headset does not ask for anything specific
+- [x] Limit for the splats (up to 10 million) and steps by hand, below the qualities (asked for on 2026-12-28, mainly for
+      a PC with an RTX 5070 Ti). Brush 0.3.0 also ran with 5 million on the Iris Xe, tried for 60 steps only
 - [x] The headset version (200,000 splats, `lite` in the `.holo`) is computed first, the PC version grows
       from it
 

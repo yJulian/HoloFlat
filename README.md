@@ -101,8 +101,9 @@ places of the photos they are hardly visible, from everywhere else they are a ve
 bare walls, comes from the depth maps, and the remaining steps work it out. The list says how much of the light the haze
 took.
 
-The window offers three qualities for new scans. Scans with more than 200,000 splats also contain a
-version for the headset, which cannot draw more smoothly.
+The window offers three qualities for new scans. "Adjust" below them sets the limit for the splats, up to 10 million,
+and the steps by hand. Beyond a million, raise "Detail" in the settings of the viewer to see them all. Scans with more
+than 200,000 splats also contain a version for the headset, which cannot draw more smoothly.
 
 ### Compute on another PC
 

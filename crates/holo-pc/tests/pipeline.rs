@@ -5,7 +5,7 @@ use glam::Vec3;
 use holo_format::{ply, Splat};
 use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
 use holo_pc::recording::{allowed_file, Recording};
-use holo_pc::server::{router, App};
+use holo_pc::server::{router, App, Effort, Quality};
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, Arc};
 use tower::ServiceExt;
@@ -258,6 +258,22 @@ async fn call(r: &Router, method: &str, uri: &str, token: &str, range: Option<&s
     (res.status(), to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
 }
 
+#[test]
+fn numbers_chosen_by_hand_last_until_a_quality_is_chosen() {
+    let t = Temp::new("effort");
+    let data = t.0.join("data");
+    let open = || App::start(data.clone(), "secret".into(), vec![Arc::new(Preview)]).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("settings.json"), r#"{"quality":"best"}"#).unwrap(); // from an earlier version
+    let app = open();
+    assert_eq!((app.quality(), app.effort()), (Quality::Best, Quality::Best.effort()));
+    let mine = Effort { max_splats: 2_000_000, steps: 40_000 };
+    app.set_effort(mine);
+    assert_eq!((open().quality(), open().effort()), (Quality::Best, mine));
+    app.set_quality(Quality::Best);
+    assert_eq!(open().effort(), Quality::Best.effort());
+}
+
 #[tokio::test]
 async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let t = Temp::new("server");
@@ -305,6 +321,7 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     }
     let up = app.snapshot().upload.unwrap();
     assert_eq!((up.received, up.total), (13, Some(13)), "a repeated file must count once");
+    app.set_effort(Effort { max_splats: 1_500, steps: 100 });
     assert_eq!(call(&r, "POST", &start, "secret", None, req).await.0, StatusCode::ACCEPTED);
 
     let mut state = String::new();
@@ -327,7 +344,8 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let uri = format!("/api/scans/{id}");
     let (st, all) = call(&r, "GET", &uri, "secret", None, vec![]).await;
     assert_eq!(st, StatusCode::OK);
-    holo_format::read_splats(std::io::Cursor::new(&all)).unwrap();
+    let (m, _) = holo_format::read_splats(std::io::Cursor::new(&all)).unwrap();
+    assert_eq!(m.splat_count, 1_500, "the numbers chosen by hand count");
     let (st, part) = call(&r, "GET", &uri, "secret", Some("bytes=100-199"), vec![]).await;
     assert_eq!(st, StatusCode::PARTIAL_CONTENT);
     assert_eq!(part, all[100..200]);

@@ -1,5 +1,7 @@
 * text=auto
 gradlew text eol=lf
 *.bat text eol=crlf
+# Part of the programs, and written to the disk as they are.
+viewer/fixer/* text eol=lf
 *.jar binary
 *.png binary

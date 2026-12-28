@@ -62,13 +62,16 @@ Godot 4.7 in the path.
 
 The first page shows all scans with a picture. A file can also be dropped into the window.
 
+Walking is like a game: the mouse looks around all the time, and what is in the middle of the picture counts for a click.
+`Esc` gives the mouse back, a click into the picture takes it again.
+
 | | |
 | --- | --- |
-| Drag with the left button | Pull the picture along |
-| Drag with the right button | Look around, as in a game (`F` does it without a button) |
+| WASD or arrows, Shift | Walk, faster |
+| Wheel | Zoom |
 | Click on the floor or a thing | Go there |
-| WASD or arrows, Shift, wheel | Walk, faster, one step |
 | Q and E | Lower and higher |
+| Drag with the left or right button, wheel | While flying: pull the picture along, look around, one step (`F` looks around without a button) |
 | 1, 2, 3 | Walk, fly, overview from above with the ceiling cut away. A click in the overview steps into the room |
 | M, P | Measure distances, save a picture |
 | H, Esc | All keys, back |

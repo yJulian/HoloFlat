@@ -145,6 +145,8 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] Walk, fly, overview. In the overview everything above 1.9 m is hidden (`ceiling` in `splat.gdshader`)
 - [x] Clicks find the surface below the mouse (`HoloFile.distance_along`, about 17 ms). Free floor is only where somebody
       walked during the recording, so a click goes to the closest such place up to 1.5 m away
+- [x] Walking like in a game (asked for on 2026-12-28): the mouse always looks around, Esc gives it back, a click takes it
+      again, the wheel zooms up to 5 times. Flying and the overview still work with a free mouse
 - [x] Measuring, pictures, full screen, gamepad (not tried with a real one)
 - [x] V-Sync, frame limit, resolution, splats, brightness and more. Nothing is drawn while nothing moves
 - [x] Coarser picture while moving: at 2256x1504 on the Iris Xe a real scan ran at 33 frames per second, now at 60 with 60%

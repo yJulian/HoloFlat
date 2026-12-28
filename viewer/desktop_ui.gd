@@ -30,30 +30,35 @@ const SETTINGS := {
 	"Movement": [
 		["speed", "Speed", "Also with Ctrl and the wheel"],
 		["eye_height", "Eye height", ""],
-		["mouse", "Mouse sensitivity", "For the right button and free look"],
-		["pull", "Left button pulls the picture", "Off, it turns the view like the right button"],
-		["invert", "Swap up and down", "For the right button, free look and the gamepad"]],
+		["mouse", "Mouse sensitivity", "For walking, and the right button while flying"],
+		["pull", "Left button pulls the picture", "While flying. Off, it turns the view like the right button"],
+		["invert", "Swap up and down", "For walking, the right button and the gamepad"]],
 	"Window": [
 		["fullscreen", "Full screen", "F11"],
 		["ui_size", "Size of the controls", ""],
 		["hide_ui", "Hide the controls when idle", "Tab hides them at any time"]],
 }
 const HELP := {
-	"Mouse": [
-		["Left, drag", "Pull the picture along"],
-		["Right, drag", "Look around, as in a game"],
-		["Left, click", "Go there. In the overview: step into the room"],
-		["Wheel", "Step forward or back, zoom in the overview"],
-		["Ctrl + wheel", "Walk faster or slower"]],
+	"Walking": [
+		["Mouse", "Look around, as in a game"],
+		["Esc", "Give the mouse back, a click takes it again"],
+		["Wheel", "Zoom"],
+		["Click", "Go there"]],
+	"Fly, overview": [
+		["Left, drag", "Pull the picture along, turn the overview"],
+		["Right, drag", "Look around, move the overview"],
+		["Click", "Go there. In the overview: step into the room"],
+		["Wheel", "Step forward or back, zoom in the overview"]],
 	"Move": [
 		["W A S D", "Walk"],
 		["Arrows", "Walk and turn"],
 		["Shift", "Faster"],
+		["Ctrl + wheel", "Change the speed"],
 		["Q  E", "Lower and higher"],
 		["1  2  3", "Walk, fly, overview"],
 		["R", "Back to the first view"]],
 	"More": [
-		["F", "Look around without holding a button"],
+		["F", "Take the mouse or give it back, also while flying"],
 		["M", "Measure, Backspace takes back a point"],
 		["P", "Save a picture"],
 		["Tab", "Hide or show the controls"],
@@ -346,6 +351,7 @@ func show_measuring(on: bool) -> void:
 func show_captured(on: bool) -> void:
 	_quiet = on
 	_cross.visible = on
+	_idle = IDLE if on else 0.0 # nobody can click on the bars meanwhile
 
 
 func show_stats(text: String) -> void:
@@ -369,7 +375,7 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_idle += delta
-	var over := _root.is_inside_tree() and get_viewport().gui_get_hovered_control() != null
+	var over := not _quiet and _root.is_inside_tree() and get_viewport().gui_get_hovered_control() != null
 	var off: bool = _hidden or settings.of("hide_ui") and _idle > IDLE and not over and not _settings.visible
 	var want := 0.0 if off or _start.visible else 1.0
 	if _bars.modulate.a != want: # otherwise the picture would be drawn again and again
@@ -641,7 +647,7 @@ func _build_help() -> void:
 	_help.visible = false
 	_help.gui_input.connect(func(e: InputEvent) -> void:
 		if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
-			toggle_help())
+			pressed.emit("help"))
 	_root.add_child(_help)
 	var groups := {}
 	for g: String in HELP:
@@ -658,12 +664,13 @@ func _build_help() -> void:
 			column.add_child(_row(8, [place, _line_whole(h[1], 13, Color(TEXT, 0.85), 450)]))
 		groups[g] = column
 	var pad := label("A gamepad works too: sticks to walk and look, triggers to go up and down.", 12, MUTED)
-	var left := _column(24, [groups["Mouse"], groups["Move"]])
-	var title := _row(8, [_line_whole("Mouse and keys", 18, TEXT, 650), _space(), _tool("close", "", "Close  (Esc)", toggle_help)])
+	var left := _column(24, [groups["Walking"], groups["Move"]])
+	var right := _column(24, [groups["Fly, overview"], groups["More"]])
+	var title := _row(8, [_line_whole("Mouse and keys", 18, TEXT, 650), _space(), _tool("close", "", "Close  (Esc)", pressed.emit.bind("help"))])
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", _thin(Color(BACKGROUND, 1.0), 18, 28, 20))
 	card.mouse_filter = Control.MOUSE_FILTER_PASS # a click anywhere closes it
-	card.add_child(_column(14, [title, _row(44, [left, groups["More"]]), pad]))
+	card.add_child(_column(14, [title, _row(44, [left, right]), pad]))
 	_center(card, _help)
 
 

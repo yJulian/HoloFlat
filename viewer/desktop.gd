@@ -34,7 +34,7 @@ var _drawn := 0
 var _still := 0.0 # seconds since a picture was drawn
 var _counted := [0, 0] # pictures and time at the last look at the frame rate
 var _share := 1.0 # of the resolution while the camera moves, less than 1 if the graphics card is too slow
-var _seen_from := Transform3D.IDENTITY
+var _seen_from := [] # place and field of view of the camera
 var _stands := 0.0 # seconds since the camera moved
 var _timed := [0, 0.0] # pictures and seconds of an uninterrupted movement
 var _saving := false
@@ -60,9 +60,10 @@ func setup(camera: Camera3D, teleport: Teleport, scans: String, settings_file: S
 
 	ui.pressed.connect(_do)
 	ui.scan_chosen.connect(func(path: String) -> void: open_wanted.emit(path, false))
-	ui.mode_chosen.connect(controls.set_mode)
+	ui.mode_chosen.connect(_choose_mode)
 	ui.ceiling_chosen.connect(func(height: float) -> void: controls.ceiling = controls.ground() + height)
 	controls.mode_changed.connect(_show_mode)
+	controls.capture_wanted.connect(_capture.bind(true))
 	controls.picked.connect(tape.add)
 	controls.speed_changed.connect(func() -> void: ui.tell("Speed %.1f m/s" % settings.of("speed"), 1.2))
 	settings.changed.connect(_apply)
@@ -119,14 +120,14 @@ func show_scan(path: String, file: HoloFile, cloud: SplatCloud, stay: bool) -> v
 	controls.begin(file, stay)
 	_share = 1.0
 	_apply("brightness")
+	if not stay:
+		ui.close_message()
 	_enter_scan()
 	if stay:
 		return
-	ui.close_message()
 	_remember(path)
-	if not _greeted:
-		_greeted = true
-		ui.tell("Drag to look around, WASD to walk, click on the floor to go there", 7.0)
+	if controls.mode == DesktopControls.OVERVIEW and not _greeted:
+		ui.tell("Drag to turn the scan, click on something to go there", 7.0)
 	_keep_picture(path)
 
 
@@ -152,6 +153,7 @@ static func _card(s: Dictionary) -> Array:
 func _enter_scan() -> void:
 	ui.close_start()
 	controls.active = true
+	_play()
 
 
 func _remember(path: String) -> void:
@@ -173,14 +175,23 @@ func _do(action: String) -> void:
 			elif _file:
 				show_start()
 		"file": _pick()
-		"measure": _measure(not tape.on)
+		"measure":
+			_measure(not tape.on)
+			_play()
 		"picture": save_picture()
-		"capture": _capture(not controls.captured)
+		"capture":
+			_capture(not controls.captured)
+			if controls.captured:
+				ui.tell("The mouse looks around now. Esc or F gives it back", 3.0)
 		"fullscreen": settings.put("fullscreen", not settings.of("fullscreen"))
-		"help": ui.toggle_help()
+		"help":
+			_capture(false)
+			ui.toggle_help()
+			_play()
 		"settings":
 			_capture(false)
 			ui.toggle_settings()
+			_play()
 		"reset":
 			settings.reset()
 			ui.tell("All settings are as they were at first", 2.5)
@@ -210,9 +221,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func _scan_key(key: Key) -> void:
 	match key:
-		KEY_1, KEY_KP_1: controls.set_mode(DesktopControls.WALK)
-		KEY_2, KEY_KP_2: controls.set_mode(DesktopControls.FLY)
-		KEY_3, KEY_KP_3: controls.set_mode(DesktopControls.OVERVIEW)
+		KEY_1, KEY_KP_1: _choose_mode(DesktopControls.WALK)
+		KEY_2, KEY_KP_2: _choose_mode(DesktopControls.FLY)
+		KEY_3, KEY_KP_3: _choose_mode(DesktopControls.OVERVIEW)
 		KEY_R, KEY_HOME: controls.start_again()
 		KEY_F: _do("capture")
 		KEY_M: _do("measure")
@@ -224,11 +235,13 @@ func _scan_key(key: Key) -> void:
 ## Leaves whatever was opened last, and at the end the scan. Never the program.
 func _escape() -> void:
 	if ui.is_help_open():
-		ui.toggle_help()
+		_do("help")
 	elif controls.captured:
 		_capture(false)
+		if controls.mode == DesktopControls.WALK:
+			ui.tell("Click into the picture to look around again", 3.0)
 	elif ui.is_settings_open():
-		ui.toggle_settings()
+		_do("settings")
 	elif tape.on:
 		_measure(false)
 	else:
@@ -240,8 +253,23 @@ func _capture(on: bool) -> void:
 		return
 	controls.capture(on)
 	ui.show_captured(controls.captured)
-	if controls.captured:
-		ui.tell("The mouse looks around now. Esc or F gives it back", 3.0)
+
+
+## Walking is like a game: the mouse looks around all the time, until Esc gives it back. It is never taken away while
+## another window is in use, a page is open or the program only saves a picture.
+func _play() -> void:
+	if controls.mode != DesktopControls.WALK or not controls.active or ui.is_help_open() or ui.is_settings_open() \
+			or not _keep_window or not get_window().has_focus():
+		return
+	_capture(true)
+	if not _greeted:
+		_greeted = true
+		ui.tell("Mouse to look around, WASD to walk, wheel to zoom. Esc gives the mouse back", 7.0)
+
+
+func _choose_mode(mode: int) -> void:
+	controls.set_mode(mode)
+	_play() # also if it was this mode before
 
 
 func _measure(on: bool) -> void:
@@ -249,12 +277,16 @@ func _measure(on: bool) -> void:
 	controls.picking = on
 	ui.show_measuring(on)
 	if on:
-		ui.tell("Click on two points to measure the distance. Esc ends it", 4.0)
+		ui.tell("Click on two points to measure the distance. M ends it", 4.0)
 
 
 func _show_mode() -> void:
 	var g := controls.ground()
 	ui.show_mode(controls.mode, controls.ceiling - g, 0.2, controls.top - g)
+	if controls.mode == DesktopControls.OVERVIEW:
+		_capture(false) # there one clicks on things
+	else:
+		_play()
 
 
 func _pick() -> void:
@@ -334,7 +366,7 @@ func _keep_picture(path: String) -> void:
 func _apply(name_: String) -> void:
 	var w := get_window()
 	match name_:
-		"fov": _camera.fov = settings.of("fov")
+		"fov": controls.apply_fov()
 		"sharpness", "fluent": _share = 1.0
 		"splats": _reload_in = 0.5
 		"brightness":
@@ -471,7 +503,7 @@ func _rest(delta: float) -> void:
 func _keep_fluent(delta: float) -> void:
 	if _saving:
 		return
-	var from := _camera.global_transform
+	var from := [_camera.global_transform, _camera.fov]
 	_stands = 0.0 if from != _seen_from else _stands + delta
 	_seen_from = from
 	if _stands > 0.0:

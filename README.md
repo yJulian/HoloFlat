@@ -20,7 +20,12 @@ stay in the folder `data` beside it. GitHub builds it for every change on `main`
 `HoloFlat-Viewer.exe` is a single file that only shows scans, for example on another PC. Drop a `.holo` file on it or into
 its window. Scans that lie beside it are listed. Your scans are in `data/scans`.
 
-`pwsh packaging/portable.ps1` builds both on your own computer, in `dist`.
+`HoloFlat-Quest.apk` is the app for the headset. With the headset connected and
+[developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/) on,
+`adb install -r HoloFlat-Quest.apk` installs or updates it, or drop the file on the headset in Meta Quest Developer Hub. An
+app that you built yourself has another key: remove it first, which also deletes its recordings.
+
+`pwsh packaging/portable.ps1` builds the first two on your own computer, in `dist`, and `packaging/quest.ps1` the app.
 
 The rest of this page is for building everything yourself.
 
@@ -45,7 +50,7 @@ The rest of this page is for building everything yourself.
 | `crates/holo-pc` | PC program `holoflat`: server, backends, commands |
 | `backends` | Descriptions of external compute backends |
 | `viewer` | Godot project: viewer for the PC, Quest app with recording and menu |
-| `packaging` | Script for the portable version |
+| `packaging` | Scripts for the portable version and the app for the headset |
 | `quest-plugin` | Android library for the cameras and the file picker of the Quest |
 | `docs/FORMAT.md` | File format, recording format and HTTP interface |
 
@@ -226,6 +231,10 @@ quest-plugin/gradlew.bat -p quest-plugin installToViewer
 godot --headless --path viewer --install-android-build-template --export-debug Quest build/HoloFlat.apk
 adb install -r viewer/build/HoloFlat.apk
 ```
+
+`pwsh packaging/quest.ps1` does all of this by itself and only needs Java and the Android SDK. GitHub uses it as well. It
+signs with the key in the secret `QUEST_KEYSTORE` (a keystore in base64), because the headset only takes updates with the
+same key.
 
 ## Measure quality
 

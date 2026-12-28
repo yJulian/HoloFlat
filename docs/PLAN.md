@@ -133,6 +133,8 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] `packaging/portable.ps1`: one ZIP with the program, Brush, COLMAP without its test programs, the C++ runtime for
       COLMAP and the viewer. 191 MB, unpacked 438 MB. All downloads are pinned by their checksum
 - [x] The program itself needs no C++ runtime any more (`crt-static`)
+- [x] `packaging/quest.ps1` builds the app for the headset, also on GitHub (asked for on 2026-12-28). Its manifest and
+      libraries are the same as in the app that was built by hand. It is a debug build like that one
 - [x] The viewer is a single file of 110 MB made with the template of Godot (`HoloFlat-Viewer.exe`). It also runs alone:
       opens a scan that is dropped on its icon and lists those beside it
 - [x] Tried in another folder with nothing but Windows in the path: COLMAP, Brush, viewer

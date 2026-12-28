@@ -13,52 +13,12 @@ param(
     # Folder of cargo for the build.
     [string]$Target = 'target/portable/cargo'
 )
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue' # otherwise downloads take many times as long
-Set-Location (Split-Path $PSScriptRoot)
-
-function Invoke-Checked([string]$What, [scriptblock]$Command) {
-    & $Command
-    if ($LASTEXITCODE -ne 0) { throw "$What failed ($LASTEXITCODE)" }
-}
-
-function Get-Unpacked([string]$Name, [string]$Url, [string]$Sha256) {
-    $zip = "$Cache/$Name.zip"
-    if (-not (Test-Path $zip) -or (Get-FileHash $zip).Hash -ne $Sha256) {
-        Write-Host "Downloading $Name"
-        Invoke-WebRequest $Url -OutFile $zip
-        if ((Get-FileHash $zip).Hash -ne $Sha256) { Remove-Item $zip; throw "$Url is not the expected file" }
-    }
-    $folder = "$Cache/$Name-$($Sha256.Substring(0, 8))"
-    if (-not (Test-Path $folder)) {
-        Expand-Archive $zip "$folder.part" -Force
-        Move-Item "$folder.part" $folder
-    }
-    $folder
-}
+. "$PSScriptRoot/common.ps1"
 
 New-Item -ItemType Directory -Force $Cache, $Out | Out-Null
 $brush = Get-Unpacked 'brush' 'https://github.com/ArthurBrussee/brush/releases/download/v0.3.0/brush-app-x86_64-pc-windows-msvc.zip' 'b68e3e9cf052d51bf3ee30776fa5a364de7f2ba13b58443128ff797bb7bcfcd6'
 $colmap = Get-Unpacked 'colmap' 'https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-cuda.zip' 'e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881'
-$godot = Get-Unpacked 'godot' 'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip' '731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953'
-
-# Of the templates only one file is needed, but they are 1.3 GB. With _sc_ beside it, Godot keeps to its own folder.
-$template = "$Cache/template.exe"
-if (-not (Test-Path $template)) {
-    Write-Host 'Downloading the templates of Godot'
-    $tpz = "$Cache/templates.tpz"
-    if (-not (Test-Path $tpz)) {
-        Invoke-WebRequest 'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz' -OutFile $tpz
-    }
-    if ((Get-FileHash $tpz).Hash -ne 'f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011') { Remove-Item $tpz; throw 'the templates are not the expected file' }
-    Invoke-Checked 'unpacking' { & "$env:SystemRoot/System32/tar.exe" -x -f $tpz -C $Cache --strip-components 1 templates/windows_release_x86_64.exe }
-    Move-Item "$Cache/windows_release_x86_64.exe" $template
-    Remove-Item $tpz
-}
-$templates = "$godot/editor_data/export_templates/4.7.2.stable"
-New-Item -ItemType Directory -Force $templates | Out-Null
-Copy-Item $template "$templates/windows_release_x86_64.exe"
-New-Item -ItemType File -Force "$godot/_sc_" | Out-Null
+$godot = Get-Godot 'windows_release_x86_64.exe'
 
 $name = "HoloFlat-$Version-windows-x64"
 $app = "$Cache/$name"
@@ -71,19 +31,11 @@ Invoke-Checked 'cargo' { cargo build --release --locked --bin holoflat --target-
 Copy-Item "$Target/release/holoflat.exe" $app
 Copy-Item backends/*.toml "$app/backends"
 
-# A copy, because the import changes files of the project.
 $project = "$Cache/viewer"
-if (Test-Path $project) { Remove-Item -Recurse -Force $project }
-$files = git ls-files --cached --others --exclude-standard viewer
-foreach ($f in $files | Where-Object { Test-Path $_ }) {
-    $to = "$Cache/$f"
-    New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-    Copy-Item $f $to
-}
-$run = (Get-ChildItem $godot -Filter '*_console.exe' | Select-Object -First 1).FullName
-Invoke-Checked 'import' { & $run --headless --path $project --import | Out-Null }
+Copy-Viewer $project
+Invoke-Checked 'import' { & $godot --headless --path $project --import | Out-Null }
 $viewer = Join-Path (Resolve-Path "$app/viewer") 'HoloFlat-Viewer.exe'
-Invoke-Checked 'export' { & $run --headless --path $project --export-release PC $viewer | Out-Null }
+Invoke-Checked 'export' { & $godot --headless --path $project --export-release PC $viewer | Out-Null }
 if (-not (Test-Path $viewer)) { throw 'the viewer was not exported' }
 Copy-Item $viewer $Out
 

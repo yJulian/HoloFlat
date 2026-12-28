@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Share of the steps in which splats are added. The rest is for refining them.
 const GROWTH: f32 = 0.6;
@@ -153,7 +153,7 @@ fn fuse(rec: &Recording, job: &Job) -> Result<Vec<Splat>> {
                     let t = img.cy - img.fy * c.y / -c.z;
                     if u >= 0.0 && t >= 0.0 && (u as u32) < rgb.width() && (t as u32) < rgb.height() {
                         let px = rgb.get_pixel(u as u32, t as u32).0;
-                        v.color += (Vec3::from(px.map(|b| b as f32 / 255.0)) * Vec3::from(img.gain)).min(Vec3::ONE);
+                        v.color += (Vec3::from(px.map(|b| b as f32 / 255.0)) * img.evened(u, t)).min(Vec3::ONE);
                         v.colored += 1.0;
                     }
                 }
@@ -233,26 +233,53 @@ fn step_after(line: &str, prefix: &str) -> Option<u32> {
     rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
+/// A program that crashes or misses a library shall end with an error, not with a window that waits for a click.
+/// Programs that are started from here inherit this.
+#[cfg(windows)]
+fn no_error_windows() {
+    unsafe extern "system" {
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    // SAFETY: takes only a number, here SEM_FAILCRITICALERRORS and SEM_NOGPFAULTERRORBOX.
+    unsafe { SetErrorMode(1 | 2) };
+}
+
 /// Runs a program to its end or until the job is cancelled. `take` sees every line and returns false
 /// for those that belong into the message if the program fails.
 pub fn run_tool(
-    mut cmd: Command,
+    cmd: Command,
     name: &str,
     job: &Job,
     take: impl Fn(&str) -> bool + Clone + Send + 'static,
 ) -> Result<()> {
+    run_watched(cmd, name, job, Duration::MAX, take)
+}
+
+/// Like `run_tool`, but also ends a program that says nothing for the time `quiet`. It may hang, or wait for a click on
+/// a message that nobody sees.
+pub fn run_watched(
+    mut cmd: Command,
+    name: &str,
+    job: &Job,
+    quiet: Duration,
+    take: impl Fn(&str) -> bool + Clone + Send + 'static,
+) -> Result<()> {
+    #[cfg(windows)]
+    no_error_windows();
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("cannot start {}", cmd.get_program().to_string_lossy()))?;
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = Arc::new(Mutex::new(Instant::now()));
     let (o, e) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let readers: [Box<dyn BufRead + Send>; 2] = [Box::new(BufReader::new(o)), Box::new(BufReader::new(e))];
     let threads = readers.map(|mut r| {
-        let (tail, take) = (tail.clone(), take.clone());
+        let (tail, take, heard) = (tail.clone(), take.clone(), heard.clone());
         std::thread::spawn(move || {
             let mut raw = Vec::new();
             while matches!(r.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
                 let line = String::from_utf8_lossy(&raw).trim().to_string();
                 raw.clear();
+                *heard.lock().unwrap() = Instant::now();
                 if !take(&line) && !line.is_empty() {
                     let mut t = tail.lock().unwrap();
                     t.push(line);
@@ -272,6 +299,11 @@ pub fn run_tool(
         if let Some(s) = child.try_wait()? {
             break s;
         }
+        if heard.lock().unwrap().elapsed() > quiet {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{name} said nothing for {} s", quiet.as_secs());
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     for t in threads {
@@ -279,6 +311,13 @@ pub fn run_tool(
     }
     ensure!(status.success(), "{name} failed ({status}):\n{}", tail.lock().unwrap().join("\n"));
     Ok(())
+}
+
+/// The first and the last line of an error. Of the output of a program only the end tells what went wrong.
+pub fn brief(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    let (first, last) = (text.lines().next().unwrap_or_default(), text.lines().last().unwrap_or_default());
+    if first == last { first.into() } else { format!("{first} {last}") }
 }
 
 impl ProcessBackend {

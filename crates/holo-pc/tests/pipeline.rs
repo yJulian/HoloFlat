@@ -4,10 +4,11 @@ use axum::Router;
 use glam::Vec3;
 use holo_format::{ply, Splat};
 use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
+use holo_pc::fixer::{Going, Repairer, Repairs};
 use holo_pc::recording::{allowed_file, Recording};
-use holo_pc::server::{router, App};
+use holo_pc::server::{router, App, Effort, Quality};
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use tower::ServiceExt;
 
 struct Temp(PathBuf);
@@ -167,6 +168,151 @@ fn haze_is_removed_before_the_last_steps() {
     assert_eq!((runs, floating().0), (vec![(100, 60_000, None)], FLOATING), "exactly as recorded");
 }
 
+/// In place of NVIDIA Fixer: every picture gets a dark line, until something happens.
+struct Line {
+    then: Then,
+    /// Pictures so far, and helpers that are running.
+    count: Arc<std::sync::Mutex<(usize, i32)>>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Goes,
+    NeverStarts,
+    Fails,
+    IsCancelled,
+}
+
+struct Running(Then, Arc<std::sync::Mutex<(usize, i32)>>, Arc<AtomicBool>);
+
+impl Repairer for Line {
+    fn start(&self, _: Going) -> anyhow::Result<Box<dyn Repairs>> {
+        anyhow::ensure!(self.then != Then::NeverStarts, "no graphics card");
+        self.count.lock().unwrap().1 += 1;
+        Ok(Box::new(Running(self.then, self.count.clone(), self.cancel.clone())))
+    }
+}
+
+impl Repairs for Running {
+    fn repair(&mut self, w: u32, h: u32, rgb: &[u8], going: Going) -> anyhow::Result<Vec<u8>> {
+        assert_eq!((w, h, rgb.len()), (1024, 576, 1024 * 576 * 3));
+        let mut count = self.1.lock().unwrap();
+        count.0 += 1;
+        if count.0 == 3 && self.0 != Then::Goes {
+            self.2.store(self.0 == Then::IsCancelled, Ordering::Relaxed);
+            anyhow::ensure!(going(), "cancelled");
+            anyhow::bail!("the program ended unexpectedly");
+        }
+        let mut out = rgb.to_vec();
+        out.chunks_mut(1024 * 3).for_each(|row| row[1500..1512].fill(0));
+        Ok(out)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().1 -= 1;
+    }
+}
+
+/// Keeps what it is given, and returns the start or the merged depth maps.
+struct Curious {
+    seen: std::sync::Mutex<Vec<(Vec<String>, usize)>>,
+    helpers: Arc<std::sync::Mutex<(usize, i32)>>,
+}
+
+impl Backend for Curious {
+    fn id(&self) -> &str {
+        "curious"
+    }
+    fn label(&self) -> &str {
+        "Curious"
+    }
+    fn compute(&self) -> &str {
+        "cpu"
+    }
+    fn probe(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn run(&self, rec: &Recording, job: &Job, start: Option<&[Splat]>) -> anyhow::Result<PathBuf> {
+        assert_eq!(self.helpers.lock().unwrap().1, 0, "the graphics card must be free again");
+        let dataset = job.work_dir.join("dataset");
+        rec.write_dataset(&dataset)?;
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(dataset.join("transforms.json"))?)?;
+        let names = doc["frames"].as_array().unwrap().iter().map(|f| f["file_path"].as_str().unwrap().to_string());
+        let names: Vec<String> = names.collect();
+        for n in names.iter().filter(|n| n.contains("beside")) {
+            let picture = image::open(dataset.join(n))?.to_rgb8();
+            let weight = image::open(dataset.join(n.replace("images", "masks")))?.to_luma8();
+            assert_eq!((picture.dimensions(), weight.dimensions()), ((480, 270), (480, 270)));
+            let most = *weight.iter().max().unwrap();
+            assert!(most > 0 && most < 128, "counts less than a photo: {most}");
+        }
+        self.seen.lock().unwrap().push((names, rec.beside.len()));
+        let file = Preview.run(rec, job, None)?;
+        if let Some(s) = start {
+            ply::write(std::fs::File::create(&file)?, s)?;
+        }
+        Ok(file)
+    }
+}
+
+#[test]
+fn repaired_views_only_help_with_the_last_steps() {
+    let t = Temp::new("fixer");
+    let rec = t.0.join("rec");
+    holo_pc::demo::write(&rec, 48).unwrap();
+    let out = t.0.join("room.holo");
+    let held_back: Vec<String> = Recording::load(&rec).unwrap().hold_out(8).into_iter().map(|f| f.file).collect();
+    assert_eq!(held_back.len(), 6);
+    let go = |then: Then, max_splats: u32| {
+        let line = Line { then, count: Default::default(), cancel: Default::default() };
+        let b = Curious { seen: Default::default(), helpers: line.count.clone() };
+        let notes = Arc::new(std::sync::Mutex::new(vec![]));
+        let n = notes.clone();
+        let j = Job {
+            max_splats,
+            holdout: 8,
+            cancel: line.cancel.clone(),
+            note: Arc::new(move |t| n.lock().unwrap().push(t.to_string())),
+            ..job(&rec, t.0.join("work"))
+        };
+        let result = holo_pc::process_with(&b, &j, Some(&line), &out).map(|m| m.splat_count);
+        let notes = notes.lock().unwrap().join("\n");
+        assert_eq!(line.count.lock().unwrap().1, 0, "no helper is left");
+        (b.seen.into_inner().unwrap(), notes, result)
+    };
+
+    let (seen, notes, result) = go(Then::Goes, 60_000);
+    result.unwrap();
+    assert_eq!(seen.iter().map(|s| (s.0.len(), s.1)).collect::<Vec<_>>(), [(42, 0), (42, 0), (52, 10)], "{notes}");
+    assert!(seen.iter().all(|s| !s.0.iter().any(|n| held_back.contains(n))), "the photos to measure with stay out");
+    assert!(notes.contains("NVIDIA Fixer: 10 views"), "{notes}");
+    assert!(!t.0.join("work/beside").exists() && !t.0.join("work/dataset/masks").exists());
+
+    let (seen, _, result) = go(Then::Goes, 300_000);
+    result.unwrap();
+    assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [0, 0, 10, 0], "growing takes only photos");
+
+    for (then, why) in [(Then::NeverStarts, "no graphics card"), (Then::Fails, "ended unexpectedly")] {
+        let (seen, notes, result) = go(then, 60_000);
+        result.unwrap();
+        assert_eq!(seen.iter().map(|s| (s.0.len(), s.1)).collect::<Vec<_>>(), [(42, 0); 3]);
+        assert!(notes.contains(&format!("NVIDIA Fixer left out: {why}")) || notes.contains(why), "{notes}");
+    }
+    let preview = Line { then: Then::Goes, count: Default::default(), cancel: Default::default() };
+    let told = Arc::new(AtomicBool::new(false));
+    let t2 = told.clone();
+    let note = Arc::new(move |s: &str| {
+        t2.fetch_or(s.contains("Fixer left out"), Ordering::Relaxed);
+    });
+    holo_pc::process_with(&Preview, &Job { note, ..job(&rec, t.0.join("work")) }, Some(&preview), &out).unwrap();
+    assert!(told.load(Ordering::Relaxed) && preview.count.lock().unwrap().0 == 0, "said, not ignored");
+    let (seen, notes, result) = go(Then::IsCancelled, 60_000);
+    assert!(result.unwrap_err().to_string().contains("cancelled") && seen.len() == 2 && !notes.contains("Fixer"), "{notes}");
+}
+
 fn external(script: &str) -> ProcessBackend {
     let (program, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
     ProcessBackend {
@@ -258,6 +404,26 @@ async fn call(r: &Router, method: &str, uri: &str, token: &str, range: Option<&s
     (res.status(), to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
 }
 
+#[test]
+fn numbers_chosen_by_hand_last_until_a_quality_is_chosen() {
+    let t = Temp::new("effort");
+    let data = t.0.join("data");
+    let open = || App::start(data.clone(), "secret".into(), vec![Arc::new(Preview)]).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("settings.json"), r#"{"quality":"best"}"#).unwrap(); // from an earlier version
+    let app = open();
+    assert_eq!((app.quality(), app.effort()), (Quality::Best, Quality::Best.effort()));
+    let mine = Effort { max_splats: 2_000_000, steps: 40_000 };
+    app.set_effort(mine);
+    assert_eq!((open().quality(), open().effort()), (Quality::Best, mine));
+    app.set_quality(Quality::Best);
+    assert_eq!(open().effort(), Quality::Best.effort());
+    assert!(!open().fixer(), "only if somebody wants it");
+    app.set_fixer(true);
+    app.set_quality(Quality::Fast);
+    assert_eq!((open().fixer(), open().quality()), (true, Quality::Fast), "one does not change the other");
+}
+
 #[tokio::test]
 async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let t = Temp::new("server");
@@ -305,6 +471,7 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     }
     let up = app.snapshot().upload.unwrap();
     assert_eq!((up.received, up.total), (13, Some(13)), "a repeated file must count once");
+    app.set_effort(Effort { max_splats: 1_500, steps: 100 });
     assert_eq!(call(&r, "POST", &start, "secret", None, req).await.0, StatusCode::ACCEPTED);
 
     let mut state = String::new();
@@ -327,7 +494,8 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let uri = format!("/api/scans/{id}");
     let (st, all) = call(&r, "GET", &uri, "secret", None, vec![]).await;
     assert_eq!(st, StatusCode::OK);
-    holo_format::read_splats(std::io::Cursor::new(&all)).unwrap();
+    let (m, _) = holo_format::read_splats(std::io::Cursor::new(&all)).unwrap();
+    assert_eq!(m.splat_count, 1_500, "the numbers chosen by hand count");
     let (st, part) = call(&r, "GET", &uri, "secret", Some("bytes=100-199"), vec![]).await;
     assert_eq!(st, StatusCode::PARTIAL_CONTENT);
     assert_eq!(part, all[100..200]);

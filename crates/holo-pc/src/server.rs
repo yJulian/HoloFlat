@@ -1,6 +1,7 @@
 //! HTTP interface for the headset: upload recordings, start jobs, stream finished scans.
 
 use crate::backend::{Backend, Job};
+use crate::fixer::{Fixer, Repairer};
 use crate::recording::{allowed_file, Session};
 use crate::usb::Cable;
 use anyhow::{Context, Result};
@@ -46,21 +47,21 @@ impl Quality {
         }
     }
 
-    pub fn max_splats(self) -> u32 {
-        match self {
-            Quality::Fast => 200_000,
-            Quality::Good => 400_000,
-            Quality::Best => 1_000_000,
-        }
+    pub fn effort(self) -> Effort {
+        let (max_splats, steps) = match self {
+            Quality::Fast => (200_000, 7_000),
+            Quality::Good => (400_000, 15_000),
+            Quality::Best => (1_000_000, 30_000),
+        };
+        Effort { max_splats, steps }
     }
+}
 
-    pub fn steps(self) -> u32 {
-        match self {
-            Quality::Fast => 7_000,
-            Quality::Good => 15_000,
-            Quality::Best => 30_000,
-        }
-    }
+/// The numbers behind a quality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effort {
+    pub max_splats: u32,
+    pub steps: u32,
 }
 
 /// Choices that outlive the program, kept in the data folder.
@@ -68,6 +69,12 @@ impl Quality {
 struct Settings {
     #[serde(default)]
     quality: Quality,
+    /// Numbers chosen by hand, instead of those of the quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom: Option<Effort>,
+    /// Whether NVIDIA Fixer takes part.
+    #[serde(default)]
+    fixer: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -186,6 +193,7 @@ struct Queued {
     backend: Arc<dyn Backend>,
     max_splats: u32,
     steps: u32,
+    fixer: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -307,13 +315,37 @@ impl App {
         self.settings.lock().unwrap().quality
     }
 
-    /// Applies to every computation that is started from now on.
+    /// What the next computation may use.
+    pub fn effort(&self) -> Effort {
+        let s = self.settings.lock().unwrap();
+        s.custom.unwrap_or(s.quality.effort())
+    }
+
+    /// Applies to every computation that is started from now on. Numbers chosen by hand are forgotten.
     pub fn set_quality(&self, quality: Quality) {
+        self.keep(|s| (s.quality, s.custom) = (quality, None));
+    }
+
+    /// Other numbers than those of the quality, for every computation that is started from now on.
+    pub fn set_effort(&self, effort: Effort) {
+        self.keep(|s| s.custom = (effort != s.quality.effort()).then_some(effort));
+    }
+
+    /// Whether NVIDIA Fixer repairs views from beside the photos for the next computation.
+    pub fn fixer(&self) -> bool {
+        self.settings.lock().unwrap().fixer
+    }
+
+    pub fn set_fixer(&self, on: bool) {
+        self.keep(|s| s.fixer = on);
+    }
+
+    fn keep(&self, change: impl FnOnce(&mut Settings)) {
         let mut s = self.settings.lock().unwrap();
-        s.quality = quality;
+        change(&mut s);
         let saved = serde_json::to_vec_pretty(&*s).map(|b| std::fs::write(self.data.join("settings.json"), b));
         if !matches!(saved, Ok(Ok(()))) {
-            self.note("The quality could not be saved and applies until the program is closed");
+            self.note("The settings could not be saved and apply until the program is closed");
         }
     }
 
@@ -448,8 +480,8 @@ impl App {
         if !self.recording(&id).join("frames.jsonl").is_file() {
             return Err(missing("the recording is unknown or not fully uploaded"));
         }
-        let quality = self.quality();
-        let (max_splats, steps) = (r.max_splats.unwrap_or(quality.max_splats()), r.steps.unwrap_or(quality.steps()));
+        let effort = self.effort();
+        let (max_splats, steps) = (r.max_splats.unwrap_or(effort.max_splats), r.steps.unwrap_or(effort.steps));
         if !(1_000..=20_000_000).contains(&max_splats) || !(1..=200_000).contains(&steps) {
             return Err(bad("max_splats or steps out of range"));
         }
@@ -474,7 +506,7 @@ impl App {
             jobs.insert(id.clone(), Entry { view, cancel: cancel.clone() });
         }
         self.uploads.lock().unwrap().remove(&id);
-        self.queue.send(Queued { id, backend, max_splats, steps, cancel })?;
+        self.queue.send(Queued { id, backend, max_splats, steps, fixer: self.fixer(), cancel })?;
         Ok(status)
     }
 
@@ -522,7 +554,9 @@ impl App {
         };
         // A panic in one job must not take the worker down with it.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::process(q.backend.as_ref(), &job, &self.scan(&q.id))
+            let fixer = q.fixer.then(Fixer::default);
+            let fixer = fixer.as_ref().map(|f| f as &dyn Repairer);
+            crate::process_with(q.backend.as_ref(), &job, fixer, &self.scan(&q.id))
         }));
         self.set(&q.id, |v| {
             let s = &mut v.status;

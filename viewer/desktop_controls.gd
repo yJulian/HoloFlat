@@ -2,18 +2,22 @@ class_name DesktopControls
 extends Node
 ## Moves the camera on the PC with mouse, keyboard and gamepad. Walking keeps the eyes at the same height above the
 ## floor, flying goes in any direction, and the overview turns around the whole scan, seen from outside.
+## Walking is like a game: the mouse always looks around (`captured`) and the wheel zooms. While the mouse is free, a
+## click only captures it again.
 ## A click on the floor goes there, and a click on anything else goes as close to it as somebody has walked.
 
 signal mode_changed
 signal picked(point: Vector3) # a click while `picking`
 signal speed_changed
+signal capture_wanted # a click into the scan while walking with a free mouse
 
 enum { WALK, FLY, OVERVIEW }
 
 const CLICK := 6.0 # pixels; whoever moves the mouse further wants to look around
 const LOOK := 0.003 # radians per pixel
 const FAST := 2.5
-const STEP := 0.4 # metres for one notch of the wheel
+const STEP := 0.4 # metres for one notch of the wheel, while flying
+const ZOOM := 5.0 # how much closer the wheel gets at most, while walking
 const AGILITY := 12.0 # how quickly a movement starts and ends, per second
 const REACH := 1.5 # how far from a click the free floor may be
 const CEILING := 1.9 # metres above the floor; what is higher would hide a room from above
@@ -40,6 +44,8 @@ var _lift := 0.0 # eyes higher or lower than usual, until the next jump
 var _velocity := Vector3.ZERO
 var _push := Vector3.ZERO # what is left of the steps of the wheel
 var _glide := {}
+var _zoom := 1.0
+var _zoom_to := 1.0
 var _pivot := Vector3.ZERO # overview: what it turns around, and from how far away
 var _distance := 5.0
 var _distance_to := 5.0
@@ -109,6 +115,9 @@ func begin(file_: HoloFile, stay := false) -> void:
 	_look = Vector2(spawn.yaw, 0.0)
 	_eye = at + Vector3.UP * settings.of("eye_height")
 	_stop()
+	_zoom = 1.0
+	_zoom_to = 1.0
+	apply_fov()
 	_inside = {}
 	top = _core.end.y + 0.3
 	var object: bool = file.manifest.kind == "object"
@@ -134,6 +143,7 @@ func set_mode(to: int) -> void:
 	mode = to
 	_velocity = Vector3.ZERO
 	_push = Vector3.ZERO
+	_zoom_to = 1.0
 	if to == OVERVIEW:
 		_inside = { "eye": _eye, "look": _look, "floor": _floor }
 		_frame_all(deg_to_rad(-52.0) if ceiling < INF else deg_to_rad(-20.0))
@@ -156,6 +166,7 @@ func set_mode(to: int) -> void:
 func go_to(spot: Vector3) -> void:
 	_floor = spot.y
 	_lift = 0.0
+	_zoom_to = 1.0
 	var eye: Vector3 = spot + Vector3.UP * settings.of("eye_height")
 	if mode == OVERVIEW:
 		mode = WALK
@@ -178,7 +189,12 @@ func capture(on: bool) -> void:
 
 func is_moving() -> bool:
 	return not _glide.is_empty() or _velocity != Vector3.ZERO or _push != Vector3.ZERO or _button != 0 \
-			or absf(_distance - _distance_to) > 0.001
+			or absf(_distance - _distance_to) > 0.001 or _zoom != _zoom_to
+
+
+## The field of view follows from the setting and the zoom.
+func apply_fov() -> void:
+	camera.fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(settings.of("fov")) / 2.0) / _zoom))
 
 
 ## The height of the floor one stands on, or stood on last.
@@ -204,17 +220,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not active or file == null:
 		return
 	if event is InputEventMouseMotion:
-		if captured:
-			_turn(event.screen_relative * LOOK * settings.of("mouse"), settings.of("invert"))
-		else:
-			_mouse = event.position
-			_outside = false
+		_mouse = event.position
+		_outside = false
 	elif event is InputEventMouseButton and event.pressed:
 		_mouse = event.position
 		match event.button_index:
 			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
+				if mode == WALK:
+					capture_wanted.emit()
 				# A click that brings the window to the front should do nothing else.
-				if _button == 0 and Time.get_ticks_msec() - _woken > 150:
+				elif _button == 0 and Time.get_ticks_msec() - _woken > 150:
 					_button = event.button_index
 					_pressed_at = event.position
 					_dragged = false
@@ -222,14 +237,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN: _wheel(-event.factor if event.factor > 0.0 else -1.0, event.ctrl_pressed)
 
 
-## While a button is held, the panels must not get in the way.
+## While the mouse is captured or a button is held, the panels must not get in the way.
 func _input(event: InputEvent) -> void:
+	if captured:
+		if event is InputEventMouseMotion or event is InputEventMouseButton and event.pressed:
+			if file != null:
+				_look_around(event)
+			get_viewport().set_input_as_handled()
+		return
 	if _button == 0:
 		return
 	if event is InputEventMouseMotion:
 		if not _dragged and event.position.distance_to(_pressed_at) > CLICK:
 			_dragged = true
-			if _button == MOUSE_BUTTON_RIGHT and mode != OVERVIEW and not captured:
+			if _button == MOUSE_BUTTON_RIGHT and mode != OVERVIEW:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED # so that it does not stop at the edge of the screen
 		if _dragged:
 			_drag(event.screen_relative)
@@ -244,6 +265,18 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		if click:
 			_click(event.position)
+
+
+## The mouse as in a game: it turns the head, and what is in the middle of the picture counts for a click.
+func _look_around(event: InputEventMouse) -> void:
+	if event is InputEventMouseMotion:
+		_turn(event.screen_relative * LOOK * settings.of("mouse") / _zoom, settings.of("invert"))
+		return
+	var button := event as InputEventMouseButton
+	match button.button_index:
+		MOUSE_BUTTON_LEFT: _click(get_viewport().get_visible_rect().size / 2.0)
+		MOUSE_BUTTON_WHEEL_UP: _wheel(button.factor if button.factor > 0.0 else 1.0, button.ctrl_pressed)
+		MOUSE_BUTTON_WHEEL_DOWN: _wheel(-button.factor if button.factor > 0.0 else -1.0, button.ctrl_pressed)
 
 
 func _notification(what: int) -> void:
@@ -297,14 +330,13 @@ func _wheel(notches: float, change_speed: bool) -> void:
 	elif change_speed:
 		settings.put("speed", settings.of("speed") * pow(1.15, notches))
 		speed_changed.emit()
+	elif mode == WALK:
+		_zoom_to = clampf(_zoom_to * pow(1.2, notches), 1.0, ZOOM)
 	else:
-		var ahead := Basis.from_euler(Vector3(_look.y if mode == FLY else 0.0, _look.x, 0.0)) * Vector3.FORWARD
-		_push += ahead * STEP * notches
+		_push += Basis.from_euler(Vector3(_look.y, _look.x, 0.0)) * Vector3.FORWARD * STEP * notches
 
 
 func _click(at: Vector2) -> void:
-	if captured:
-		at = get_viewport().get_visible_rect().size / 2.0
 	var line := sight(at)
 	var far := file.distance_along(line[0], line[1], hidden_above())
 	if picking:
@@ -345,6 +377,9 @@ func _process(delta: float) -> void:
 	else:
 		_velocity = Vector3.ZERO
 	_distance = lerpf(_distance, _distance_to, 1.0 - exp(-AGILITY * delta))
+	if _zoom != _zoom_to:
+		_zoom = _zoom_to if absf(_zoom - _zoom_to) < 0.002 else lerpf(_zoom, _zoom_to, 1.0 - exp(-AGILITY * delta))
+		apply_fov()
 	if not _glide.is_empty():
 		_go_on(delta)
 	elif mode == OVERVIEW:
@@ -373,7 +408,7 @@ func _keys(delta: float) -> void:
 	if (way != Vector3.ZERO or turn != Vector2.ZERO) and not _glide.is_empty() and _glide.look_to == null:
 		_glide = {} # whoever steers decides
 	if turn != Vector2.ZERO:
-		_turn(turn * delta * 2.0, settings.of("invert"))
+		_turn(turn * delta * 2.0 / _zoom, settings.of("invert"))
 	var speed: float = settings.of("speed") * (FAST if Input.is_key_pressed(KEY_SHIFT) or Input.is_joy_button_pressed(0, JOY_BUTTON_LEFT_STICK) else 1.0)
 	var go := Vector3.ZERO
 	var flat := Basis(Vector3.UP, _look.x)
@@ -437,7 +472,7 @@ func _frame_all(tilt: float) -> void:
 		_pivot.y = _floor + (ceiling - _floor) * 0.4
 	var view := get_viewport().get_visible_rect().size
 	var narrow := minf(1.0, view.x / maxf(1.0, view.y))
-	_distance = _core.size.length() * 0.5 / sin(atan(tan(deg_to_rad(camera.fov) / 2.0) * narrow))
+	_distance = _core.size.length() * 0.5 / sin(atan(tan(deg_to_rad(settings.of("fov")) / 2.0) * narrow))
 	_distance_to = _distance
 
 
@@ -484,7 +519,7 @@ func _forget_search() -> void:
 
 ## Searching takes longer than a frame, so it runs beside and the marker follows a little later.
 func _search() -> void:
-	var elsewhere := not captured and (_outside or get_viewport().gui_get_hovered_control() != null)
+	var elsewhere := not captured and (mode == WALK or _outside or get_viewport().gui_get_hovered_control() != null)
 	if not active or elsewhere or is_moving():
 		_spot = null
 		target = null

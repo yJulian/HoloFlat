@@ -9,7 +9,7 @@ var on := false
 var next: Variant = null # the point below the mouse, or null
 
 var _points := PackedVector3Array() # two for each line
-var _seen_from := Transform3D.IDENTITY
+var _seen_from := [] # place and field of view of the camera
 
 
 func _init() -> void:
@@ -45,10 +45,11 @@ static func words(metres: float) -> String:
 
 
 func update(point: Variant) -> void:
-	if not on or point == next and camera.global_transform == _seen_from:
+	var from := [camera.global_transform, camera.fov]
+	if not on or point == next and from == _seen_from:
 		return
 	next = point
-	_seen_from = camera.global_transform
+	_seen_from = from
 	queue_redraw()
 
 

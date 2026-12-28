@@ -138,7 +138,7 @@ func _ready() -> void:
 			"--scans": scans = value; i += 1
 			"--code": code = value; i += 1
 			"--settings": settings = value; i += 1
-			"--headset-ui", "--window-ui": pass
+			"--headset-ui", "--window-ui", "--repair": pass
 			"--out": i += 1
 			"--shot": shot_path = value; i += 1
 			"--look": shot_look = Vector2(value.get_slice(",", 0).to_float(), value.get_slice(",", 1).to_float()); i += 1
@@ -871,6 +871,7 @@ func draw_arc_line(t: Dictionary) -> void:
 func take_shot() -> void:
 	desktop.settings.put("draw_when_needed", false) # otherwise there would be nothing to measure
 	desktop.settings.put("vsync", false)
+	desktop.settings.put("fixer", OS.get_cmdline_user_args().has("--repair"))
 	desktop.controls.look(shot_look)
 	await get_tree().process_frame
 	while not cloud.is_sorted():
@@ -879,6 +880,10 @@ func take_shot() -> void:
 	for i in 60:
 		await get_tree().process_frame
 	print("Sorting: %.0f ms, frame: %.1f ms" % [cloud.last_sort_ms, (Time.get_ticks_usec() - t) / 60000.0])
+	while not desktop.is_repaired():
+		await get_tree().process_frame
+	if desktop.fixer.last_ms > 0:
+		print("Fixer: %d ms" % desktop.fixer.last_ms)
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(shot_path)
 	get_tree().quit()

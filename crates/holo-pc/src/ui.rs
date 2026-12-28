@@ -1,6 +1,7 @@
 //! Window that runs the server and shows what it is doing right now.
 
 use crate::backend;
+use crate::fixer::{self, Fixer};
 use crate::lan::{self, Lan};
 use crate::raw::{self, RecordingInfo};
 use crate::server::{self, App, JobState, JobView, Quality, ScanInfo, Snapshot, Upload};
@@ -30,6 +31,7 @@ const GAP: f32 = 14.0;
 const STUCK: Duration = Duration::from_secs(10);
 /// A stuck upload or a finished job no longer describes the present after this time.
 const OLD: Duration = Duration::from_secs(300);
+const LOADING_FIXER: &str = "Loading NVIDIA Fixer";
 
 pub struct Options {
     pub backends: Option<PathBuf>,
@@ -87,7 +89,7 @@ pub fn run(opt: Options) -> Result<()> {
             let (target, data, bind) = (polled.clone(), opt.data.clone(), opt.bind);
             std::thread::spawn(move || poll(&target, &data, bind));
             let server = start(&runtime, &opt);
-            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, tab: Tab::Scans, message: Default::default(), transfer: Default::default() }))
+            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, ask_fixer: false, tab: Tab::Scans, message: Default::default(), transfer: Default::default() }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("Cannot open the window: {e}"))
@@ -114,6 +116,7 @@ fn start(runtime: &tokio::runtime::Runtime, opt: &Options) -> Result<Arc<App>> {
 #[derive(Clone, Default)]
 struct Polled {
     gpu: Option<Gpu>,
+    fixer: Option<fixer::State>,
     lan: Lan,
     scans: Vec<ScanInfo>,
     recordings: Vec<RecordingInfo>,
@@ -137,6 +140,8 @@ fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
         if n.is_multiple_of(10) {
             let lan = lan::reachable(bind);
             target.lock().unwrap().lan = lan;
+            let fixer = Fixer::default().state();
+            target.lock().unwrap().fixer = Some(fixer);
         }
         // Reading every scan is only worth it when the folder has changed. A copy into the folder
         // changes it before the file is complete, hence the second look.
@@ -192,6 +197,7 @@ struct Window {
     /// End of the failed job whose message was dismissed.
     hidden_error: Option<Instant>,
     ask_close: bool,
+    ask_fixer: bool,
     tab: Tab,
     /// How the last thing went that was started below the tabs.
     message: Arc<Mutex<Option<(Color32, String)>>>,
@@ -232,7 +238,8 @@ impl eframe::App for Window {
                             connection(ui, s, &polled.lan, self.opt.port);
                         }
                         if let Ok(app) = &self.server {
-                            quality(ui, app);
+                            let loading = self.transfer.lock().unwrap().as_ref().is_some_and(|t| t.text == LOADING_FIXER);
+                            quality(ui, app, |ui| self.ask_fixer |= fixer_switch(ui, app, polled.fixer.as_ref(), loading));
                         }
                         if let Some(g) = &polled.gpu {
                             gpu_card(ui, g);
@@ -251,6 +258,9 @@ impl eframe::App for Window {
         }
         if self.ask_close {
             self.close_dialog(&ctx, computing);
+        }
+        if self.ask_fixer {
+            self.fixer_dialog(&ctx);
         }
         // The GPU is busy computing, so draw no more often than the numbers change.
         ctx.request_repaint_after(Duration::from_millis(if computing || receiving { 400 } else { 1000 }));
@@ -545,6 +555,40 @@ impl Window {
         }
     }
 
+    fn fixer_dialog(&mut self, ctx: &egui::Context) {
+        let frame = Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(14).inner_margin(22.0);
+        let dialog = egui::Modal::new(Id::unique("fixer")).frame(frame).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(strong("Load NVIDIA Fixer?", 18.0));
+            ui.add_space(4.0);
+            let text = "About 8 GB from NVIDIA, PyTorch and GitHub, and 9 GB on the disk. The viewer uses the same files. The first \
+                        minutes show little progress. New scans take longer with it.";
+            ui.label(RichText::new(text).color(WEAK));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                let load = accent_button(ui, "Load").clicked();
+                (load, button(ui, "Not now").clicked())
+            })
+            .inner
+        });
+        let (load, later) = dialog.inner;
+        if load {
+            self.load_fixer();
+        }
+        self.ask_fixer = !(load || later || dialog.should_close());
+    }
+
+    fn load_fixer(&self) {
+        let Ok(app) = self.server.as_ref().cloned() else { return };
+        let polled = self.polled.clone();
+        self.transfer(LOADING_FIXER.into(), || Some(PathBuf::new()), move |_, watch| {
+            Fixer::default().install(watch)?;
+            polled.lock().unwrap().fixer = Some(fixer::State::Ready);
+            app.set_fixer(true);
+            Ok((ACCENT, "NVIDIA Fixer is ready and takes part in new scans".into()))
+        });
+    }
+
     fn shoot(&self, ctx: &egui::Context) {
         let Some(path) = self.opt.shot.clone().filter(|p| !p.exists() && ctx.cumulative_frame_nr() > 3) else { return };
         ctx.request_screenshot(move |img| {
@@ -708,24 +752,81 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
     });
 }
 
-fn quality(ui: &mut Ui, app: &App) {
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).size(12.5).color(WEAK)).wrap());
+}
+
+/// The switch for NVIDIA Fixer. True if somebody wants it, but it has to be loaded first.
+fn fixer_switch(ui: &mut Ui, app: &App, state: Option<&fixer::State>, loading: bool) -> bool {
+    use fixer::State::*;
+    let (possible, text) = match state {
+        _ if loading => (false, "It is being loaded."),
+        None => (false, "Looking for an NVIDIA graphics card."),
+        Some(Impossible(why)) => (false, why.as_str()),
+        Some(Missing) => (true, "Takes repaired views from beside the photos as well. Has to be loaded first."),
+        Some(Ready) => (true, "Takes repaired views from beside the photos as well. An attempt: it made little difference in tests."),
+    };
+    let before = app.fixer() && state == Some(&Ready);
+    let mut on = before;
+    ui.add_enabled_ui(possible, |ui| ui.checkbox(&mut on, RichText::new("Repair with NVIDIA Fixer").size(13.0)));
+    hint(ui, text);
+    if on != before && state == Some(&Missing) {
+        return true;
+    }
+    if on != before {
+        app.set_fixer(on);
+    }
+    false
+}
+
+/// `more` adds what else can be adjusted.
+fn quality(ui: &mut Ui, app: &App, more: impl FnOnce(&mut Ui)) {
     card(ui, "Quality of new scans", |_| {}, |ui| {
-        let now = app.quality();
+        let (now, effort) = (app.quality(), app.effort());
+        let changed = effort != now.effort();
         ui.horizontal(|ui| {
             for q in Quality::ALL {
                 let clicked = if q == now { accent_button(ui, q.label()) } else { button(ui, q.label()) }.clicked();
-                if clicked && q != now {
+                if clicked && (q != now || changed) {
                     app.set_quality(q);
                 }
             }
         });
         let text = match now {
+            _ if changed => "Changed by hand. A click on a quality brings its own numbers back.",
             Quality::Fast => "For a first look, in about a third of the time.",
             Quality::Good => "Recommended for most rooms.",
             Quality::Best => "Finest details on the PC. Takes more than twice as long as Good.",
         };
-        ui.add(Label::new(RichText::new(text).size(12.5).color(WEAK)).wrap());
+        hint(ui, text);
+        egui::CollapsingHeader::new("Adjust").default_open(changed || app.fixer()).show_unindented(ui, |ui| {
+            let mut new = effort;
+            amount(ui, "Splats at most", &mut new.max_splats, 50_000..=10_000_000, 50_000);
+            amount(ui, "Steps", &mut new.steps, 1_000..=100_000, 1_000);
+            if new != effort {
+                app.set_effort(new);
+            }
+            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit, and the headset gets at most 200,000.");
+            if new.max_splats > 1_000_000 {
+                hint(ui, "To see more than 1,000,000, raise “Detail” in the settings of the viewer.");
+            }
+            ui.add_space(4.0);
+            more(ui);
+        });
     });
+}
+
+/// A number to drag or to type, with small steps at the lower end.
+fn amount(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>, step: u32) {
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok();
+    let number = egui::DragValue::new(value)
+        .range(range.clone())
+        .speed(step)
+        .custom_formatter(|v, _| thousands(v as u64))
+        .custom_parser(digits);
+    row(ui, |ui| ui.add(number), |ui| caption(ui, name));
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(egui::Slider::new(value, range).logarithmic(true).step_by(step.into()).trailing_fill(true).show_value(false));
 }
 
 fn gpu_card(ui: &mut Ui, g: &Gpu) {
@@ -1046,6 +1147,7 @@ mod tests {
             polled: Default::default(),
             hidden_error: None,
             ask_close: false,
+            ask_fixer: false,
             tab: Tab::Scans,
             message: Default::default(),
             transfer: Default::default(),
@@ -1079,6 +1181,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
         assert!(cancelled);
         assert_eq!(state, JobState::Cancelled);
+    }
+
+    #[test]
+    fn slider_changes_the_numbers_and_a_quality_brings_its_own_back() {
+        let data = std::env::temp_dir().join(format!("holoflat-ui-quality-{}", std::process::id()));
+        let app = App::start(data.clone(), "secret".into(), vec![]).unwrap();
+        let before = server::Effort { max_splats: 300_000, steps: 10_000 };
+        app.set_effort(before);
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let click = |pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0)));
+                let input = egui::RawInput { screen_rect, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| quality(ui, &app, |_| {}));
+                out.textures_delta.clear();
+            }
+        };
+        // The exact height depends on the font, so click down the right end of the sliders, then down the buttons.
+        let find = |x: f32, done: &dyn Fn() -> bool| (0..600).step_by(3).any(|y| {
+            click(pos2(x, y as f32));
+            done()
+        });
+        let moved = find(283.0, &|| app.effort() != before);
+        let after = app.effort();
+        let back = find(100.0, &|| app.effort() == app.quality().effort());
+        drop(app);
+        let _ = std::fs::remove_dir_all(data);
+        assert!(moved && after.max_splats > 9_000_000 && after.steps == before.steps, "{after:?}");
+        assert!(back);
+    }
+
+    #[test]
+    fn fixer_can_only_be_switched_on_where_it_runs() {
+        use fixer::State;
+        let data = std::env::temp_dir().join(format!("holoflat-ui-fixer-{}", std::process::id()));
+        let app = App::start(data.clone(), "secret".into(), vec![]).unwrap();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        // Clicks on the switch, and tells whether it has to be loaded first.
+        let click = |state: Option<State>, loading: bool| {
+            let mut load = false;
+            for y in (0..40).step_by(20).skip(1) {
+                let pos = pos2(12.0, y as f32 - 8.0);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                    let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0)));
+                    let input = egui::RawInput { screen_rect, events, ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| load |= fixer_switch(ui, &app, state.as_ref(), loading));
+                    out.textures_delta.clear();
+                }
+            }
+            (app.fixer(), load)
+        };
+        let results = [
+            click(None, false),
+            click(Some(State::Impossible("Needs an NVIDIA graphics card".into())), false),
+            click(Some(State::Missing), false),
+            click(Some(State::Missing), true),
+            click(Some(State::Ready), false),
+            click(Some(State::Ready), false),
+        ];
+        drop(app);
+        let _ = std::fs::remove_dir_all(data);
+        assert_eq!(results, [(false, false), (false, false), (false, true), (false, false), (true, false), (false, false)]);
     }
 
     #[test]

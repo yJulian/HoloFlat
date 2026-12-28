@@ -1,9 +1,11 @@
-pub mod align;
 pub mod backend;
+pub mod beside;
 pub mod clean;
 pub mod colors;
 pub mod demo;
+pub mod depth;
 pub mod draw;
+pub mod fixer;
 pub mod lan;
 pub mod photos;
 pub mod prepare;
@@ -17,6 +19,7 @@ pub mod usb;
 
 use anyhow::{Context, Result};
 use backend::{Backend, Job};
+use fixer::Repairer;
 use holo_format::{ply, write_holo, Manifest, Spawn, Splat, WriteOptions};
 use recording::Recording;
 use std::fs::File;
@@ -59,6 +62,8 @@ const GROW_STEPS: f32 = 0.5;
 
 /// Steps after the haze was removed, as a share of all steps before growing.
 const REPAIR_STEPS: f32 = 0.3;
+/// One in so many of these steps is taken with views that NVIDIA Fixer repaired, if it is there.
+const VIEW_STEPS: u32 = 3;
 
 /// Without haze, and with the measured surfaces where the haze was all there was.
 fn clear(rec: &Recording, splats: &[Splat], job: &Job) -> Result<Vec<Splat>> {
@@ -74,8 +79,28 @@ fn clear(rec: &Recording, splats: &[Splat], job: &Job) -> Result<Vec<Splat>> {
     Ok(kept)
 }
 
+/// Views from beside the photos for the steps that follow. Without them the scan is what it would be without Fixer, so
+/// cancelling is the only error that gets through.
+fn add_views(rec: &mut Recording, splats: &[Splat], job: &Job, fixer: &dyn Repairer) -> Result<()> {
+    let views = beside::run(rec, splats, job, fixer, &job.work_dir.join("beside"));
+    job.check()?;
+    match views {
+        Ok(list) => {
+            (job.note)(&format!("NVIDIA Fixer: {} views from beside the photos repaired", list.len()));
+            rec.beside = list;
+        }
+        Err(e) => (job.note)(&format!("NVIDIA Fixer left out: {}", backend::brief(&e))),
+    }
+    Ok(())
+}
+
 /// Recording folder in, finished `.holo` out. The output appears only when it is complete.
 pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manifest> {
+    process_with(backend, job, None, output)
+}
+
+/// The same with repaired views from beside the photos, for backends that can continue from a result.
+pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repairer>, output: &Path) -> Result<Manifest> {
     let mut rec = Recording::load(&job.recording)?;
     std::fs::create_dir_all(&job.work_dir)?;
     if job.correct {
@@ -83,16 +108,16 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
     }
     let (walkable, spawn) = rec.walkable(0.25);
     let unseen = rec.hold_out(job.holdout);
-    let measure = |what: &str, splats: &[Splat]| -> Result<()> {
+    let measure = |rec: &Recording, what: &str, splats: &[Splat]| -> Result<()> {
         if !unseen.is_empty() {
             (job.progress)(1.0, "Comparing with unseen photos");
-            let db = score::score(splats, &rec, &unseen)?;
+            let db = score::score(splats, rec, &unseen)?;
             (job.note)(&format!("{what}, {} splats: {db:.2} dB on {} unseen photos", splats.len(), unseen.len()));
         }
         Ok(())
     };
-    let run = |job: &Job, start: Option<&[Splat]>| -> Result<Vec<Splat>> {
-        let file = backend.run(&rec, job, start)?;
+    let run = |rec: &Recording, job: &Job, start: Option<&[Splat]>| -> Result<Vec<Splat>> {
+        let file = backend.run(rec, job, start)?;
         ply::read(BufReader::new(File::open(&file)?))
             .with_context(|| format!("result of backend '{}'", backend.id()))
     };
@@ -112,13 +137,42 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
     } else {
         0
     };
+    if fixer.is_some() && repair < VIEW_STEPS {
+        (job.note)("NVIDIA Fixer left out: this computation cannot go on from a finished part");
+    }
     let middle = share * (1.0 - repair as f32 / job.steps.max(1) as f32);
     let first = Job { steps: job.steps - repair, progress: part(0.0, middle), ..all.clone() };
-    let mut splats = run(&first, None)?;
+    let mut splats = run(&rec, &first, None)?;
     if repair > 0 {
         part(middle, share)(0.0, "Removing haze");
-        let last = Job { steps: repair, progress: part(middle, share), ..all.clone() };
-        match clear(&rec, &splats, &all).and_then(|s| run(&last, Some(&s))) {
+        let steps = |steps, from, to| Job { steps, progress: part(from, to), ..all.clone() };
+        let start = clear(&rec, &splats, &all);
+        let result = match fixer {
+            // Right after the haze is gone the scan has holes and smears that the photos close better than Fixer could.
+            // What it leaves in most of the steps is worth a repair.
+            Some(fixer) if repair >= VIEW_STEPS => {
+                let views = repair / VIEW_STEPS;
+                let from = share - (share - middle) / VIEW_STEPS as f32;
+                let result = start.and_then(|s| run(&rec, &steps(repair - views, middle, from), Some(&s)));
+                if let Ok(s) = &result {
+                    add_views(&mut rec, s, &steps(0, from, share), fixer)?;
+                }
+                result.and_then(|s| {
+                    let last = steps(views, from, share);
+                    run(&rec, &last, Some(&s)).or_else(|e| {
+                        job.check()?;
+                        if rec.beside.is_empty() {
+                            return Err(e);
+                        }
+                        (job.note)(&format!("NVIDIA Fixer left out: {}", backend::brief(&e)));
+                        rec.beside.clear();
+                        run(&rec, &last, Some(&s))
+                    })
+                })
+            }
+            _ => start.and_then(|s| run(&rec, &steps(repair, middle, share), Some(&s))),
+        };
+        match result {
             Ok(s) => splats = s,
             Err(e) => {
                 job.check()?;
@@ -126,16 +180,17 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
             }
         }
     }
-    measure(if more { "Headset version" } else { "Scan" }, &splats)?;
+    measure(&rec, if more { "Headset version" } else { "Scan" }, &splats)?;
     let mut lite = vec![];
     if more {
+        rec.beside.clear(); // drawn from fewer splats, they would hold back the details that grow now
         let second =
             Job { steps: (job.steps as f32 * GROW_STEPS).ceil() as u32, progress: part(share, 1.0), ..job.clone() };
         // A little haze came back in the last steps. The steps for growing close these holes as well.
         let start = if repair > 0 { clear(&rec, &splats, &all) } else { Ok(splats.clone()) };
-        match start.and_then(|s| run(&second, Some(&s))) {
+        match start.and_then(|s| run(&rec, &second, Some(&s))) {
             Ok(s) => {
-                measure("Scan", &s)?;
+                measure(&rec, "Scan", &s)?;
                 lite = std::mem::replace(&mut splats, s);
             }
             Err(e) => {
@@ -156,8 +211,10 @@ pub fn process(backend: &dyn Backend, job: &Job, output: &Path) -> Result<Manife
         ..Default::default()
     };
     let manifest = save_holo(output, &splats, &opt)?;
-    // Copies of the photos with evened out brightness, as large as the recording itself.
-    let _ = std::fs::remove_dir_all(job.work_dir.join("dataset/images"));
+    // Copies of the photos with evened out brightness, as large as the recording itself, and the repaired views.
+    for dir in ["dataset/images", "dataset/masks", "beside"] {
+        let _ = std::fs::remove_dir_all(job.work_dir.join(dir));
+    }
     Ok(manifest)
 }
 

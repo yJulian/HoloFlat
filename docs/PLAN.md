@@ -15,14 +15,14 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 | F6 | The headset draws at most 200,000 splats. A scan with 300,000 loses a third there, chosen by size and opacity only. More splats alone would make the headset picture worse. | `main.gd` `BUDGET_HEADSET` |
 | F7 | Exposure and white balance change from photo to photo, and Brush cannot compensate for that. | - |
 | F8 | Horizon OS v209 offers 1728x1728 photos and the exposure time of each photo. | Meta docs |
-| F9 | Depth maps cannot see sideways slipping along bare walls. Only the photos can. | `align.rs` |
+| F9 | Depth maps cannot see sideways slipping along bare walls. Only the photos can. | `align.rs`, removed since (6h) |
 
 ## Decisions
 
 - Vulkan only on this PC (Intel Iris Xe). COLMAP is used in its build without CUDA, on the CPU.
 - Every correction has to prove itself on the recording. If it does not make things better, the
   poses from before are kept. A failed correction never costs the scan.
-- COLMAP is optional, like Brush: `tools/colmap`. Without it only the depth correction runs.
+- COLMAP is optional, like Brush: `tools/colmap`. Without it the positions stay as the headset recorded them (6h).
 - Brush stays at the released 0.3.0. The development version has no release and hangs on forks of
   several libraries.
 - No real recording exists on this PC. Everything is measured on an artificial recording with known
@@ -39,7 +39,7 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 
 ### 2. Poses (F1, F9)
 - [x] `process` prepares the recording once and hands it to the backend
-- [x] Depth correction runs by default, with a check that it helped
+- [x] Depth correction runs by default, with a check that it helped (removed on 2026-12-27, see 6h)
 - [x] Refinement from the photos with COLMAP, same check
 - [x] Progress and result are visible in the window
 
@@ -49,6 +49,8 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 ### 4. Training (F5, F6)
 - [x] Splat growth stops after 60% of the steps (no gain up to 200,000 splats, a small one beyond)
 - [x] Quality choice in the PC window, used when the headset does not ask for anything specific
+- [x] Limit for the splats (up to 10 million) and steps by hand, below the qualities (asked for on 2026-12-28, mainly for
+      a PC with an RTX 5070 Ti). Brush 0.3.0 also ran with 5 million on the Iris Xe, tried for 60 steps only
 - [x] The headset version (200,000 splats, `lite` in the `.holo`) is computed first, the PC version grows
       from it
 
@@ -129,7 +131,7 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 
 ### 6e. Portable version (asked for on 2026-12-26)
 - [x] `packaging/portable.ps1`: one ZIP with the program, Brush, COLMAP without its test programs, the C++ runtime for
-      COLMAP and the viewer. 178 MB, unpacked 421 MB. All downloads are pinned by their checksum
+      COLMAP and the viewer. 191 MB, unpacked 438 MB. All downloads are pinned by their checksum
 - [x] The program itself needs no C++ runtime any more (`crt-static`)
 - [x] The viewer is a single file of 110 MB made with the template of Godot (`HoloFlat-Viewer.exe`). It also runs alone:
       opens a scan that is dropped on its icon and lists those beside it
@@ -145,6 +147,8 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] Walk, fly, overview. In the overview everything above 1.9 m is hidden (`ceiling` in `splat.gdshader`)
 - [x] Clicks find the surface below the mouse (`HoloFile.distance_along`, about 17 ms). Free floor is only where somebody
       walked during the recording, so a click goes to the closest such place up to 1.5 m away
+- [x] Walking like in a game (asked for on 2026-12-28): the mouse always looks around, Esc gives it back, a click takes it
+      again, the wheel zooms up to 5 times. Flying and the overview still work with a free mouse
 - [x] Measuring, pictures, full screen, gamepad (not tried with a real one)
 - [x] V-Sync, frame limit, resolution, splats, brightness and more. Nothing is drawn while nothing moves
 - [x] Coarser picture while moving: at 2256x1504 on the Iris Xe a real scan ran at 33 frames per second, now at 60 with 60%
@@ -163,8 +167,140 @@ full of haze from everywhere else.
       computation. Now a point needs more depth maps that see a surface there than look through it
 - [x] `clean.rs` asks how much light a splat takes in the air and how much at surfaces, instead of where its centre is
 - [x] Holes that the haze leaves in bare walls are filled from the depth maps before the last steps
-- [ ] COLMAP does not find the same positions every time. Two goes of the small recording are 5 mm apart (median), a
-      third one 77 mm. So scans can only be compared with the positions of their own go
+- [x] COLMAP does not find the same positions every time. Two goes of the small recording are 5 mm apart (median), a
+      third one 77 mm. So scans can only be compared with the positions of their own go. The reason was a jump of the
+      tracking, see 6h
+
+### 6h. White walls (asked for on 2026-12-27)
+Bare walls came out blotchy, with clouds in front of them. Measured on two real recordings, "small" (91 photos) and
+"flat" (753 photos), and checked on a third one, "night" (360 photos). What was wrong, and what is done about it:
+- [x] `align.rs` laid the depth maps onto each other before COLMAP. It is removed: beyond 1.5 m the sensor makes up walls,
+      and the positions followed those. In the flat, matched details lay 6.2 instead of 2.5 pixels beside each other
+      afterwards. It only helped on the artificial recording, whose sensor is perfect. COLMAP now starts at the recorded
+      positions
+- [x] Jumps of the tracking. In the small recording the headset is 14 to 22 cm and 4 degrees off for 5 seconds, and again
+      from second 37 on. COLMAP got each part right, but not how they belong together: 17 photos ended up turned by 12
+      degrees, or the correction was thrown away altogether. `join` in `photos.rs` finds the details that both parts have
+      in common, lays the parts together and lets COLMAP start again from there. Also tried with an artificial jump of
+      50 cm. Seven goes are 1 to 7 mm apart now (median), it was up to 77 mm
+- [x] Photos that share nothing with the rest. COLMAP only holds where they are, not where they look, and turned four
+      photos of the flat by 8 to 38 degrees. Each such group now goes where the headset saw it
+- [x] Size of the room. The distance between the two cameras is known exactly, so it is a better ruler than the way the
+      headset believes to have walked. The small room is 2% larger, the flat 0.9%, the night 0.4%. The depth sensor is no
+      good ruler, it says 2.2% for the night
+- [x] `depth.rs`: the depth maps vote on each other, 5 to 7% of the measurements go
+- [x] `colors.rs`: the lenses let 11 to 15% less light through in the corners. Evened out together with the brightness
+- [ ] One colour for each spot of a bare wall, averaged over all photos. In a try it gave the cleanest walls of all, but
+      bright spots around the ceiling lamp. It has to leave out overexposed places
+
+### 6i. NVIDIA Fixer in the viewer (asked for on 2026-12-28)
+- [x] `viewer/fixer.gd` looks for a card with `nvidia-smi`, loads Python, PyTorch and the model after a question, and hands
+      pictures to `viewer/fixer/server.py` through pipes. Everything is pinned by checksums and stays in one folder. The
+      switch is grey where it cannot work
+- [x] Runs on Windows although NVIDIA only names Linux. Three packages that do not exist there are replaced by a few lines
+      of PyTorch. Compared with NVIDIA's own script the result differs by 0.009 of 255 on average, by 1 at most
+- [x] `viewer/repair.gd` lays only the difference over the picture. Fixer was trained with 1024x576 pixels and shifts the
+      brightness of whole areas by 1 to 5%. So the window keeps its own pixels, and areas of 64 pixels their tone
+- [x] Measured at 1728x960 on photos that the scans never saw, before and after. LPIPS says how different a picture looks
+      to people, less is better: flat 0.415 and 0.369, small recording 0.286 and 0.257. PSNR loses 0.3 and 0.1 dB
+- [x] The complete way was tried on the Iris Xe PC, with the processor instead of a card (`HOLOFLAT_FIXER_CPU=1`): loading in
+      5 minutes, 8.6 GB on the disk, 20 to 35 seconds for a picture, also with the exported viewer
+- [x] The first try on the RTX 5070 Ti failed: `padding_mask` had 32 bits, the network 16. With everything in 16 bits the
+      processor showed the same error, and it is gone now
+- [x] The files are in the folder `fixer` beside `data` instead of `%LOCALAPPDATA%`, and the folder can be moved
+- [ ] Not tried since: a real NVIDIA card. Unknown are the time for a picture on the RTX 5070 Ti (NVIDIA names 27 ms for an
+      H100 and 88 ms for an L40) and the memory it takes. The limit of 6 GB is a guess
+- [ ] Repairing while the camera moves. It would need a few milliseconds and pictures that do not flicker
+- Looked at instead: Difix is older, slower and not for commercial use, and its page recommends Fixer
+- [ ] The viewer sorts splats on the processor: 0.04 s for 200,000, 0.27 s for a million, 0.77 s for 3 million (Iris Xe PC,
+      busy). With many millions the order lags behind while walking. Sorting on the graphics card would solve that
+
+**Fixer in the computation of a scan** (asked for on 2026-12-28, off at first)
+- [x] `beside.rs` draws views 0.3 to 0.7 m beside the photos, one for four photos: only where depth maps looked through the
+      air with the room of a head around it, where no photo looks the same way, and where at least 70% of the picture was
+      seen by the depth sensor. `fixer.rs` repairs them with the program of the viewer and ends it before Brush goes on
+- [x] As in the viewer only the repair counts, without the tone of large areas. Brush multiplies the error of a pixel with a
+      grey picture in `masks`: 0.3 for repaired pixels, 0 for holes, their edges and what nobody saw
+- [x] If anything fails, the scan is finished without it and the list of activities says so. Held-back photos stay out
+- [x] Measured on the small recording (91 photos, 200,000 splats, 7,000 steps). Held back were three stretches of the way, 19
+      photos and on average 0.3 to 0.7 m from the next one left ("beside"), and every 8th of the rest ("on the way", 9
+      photos). All runs go on from the same state. 15 views took the processor 4 to 5 minutes:
+
+      | last 2,100 steps | beside: dB, LPIPS | on the way: dB, LPIPS |
+      | --- | --- | --- |
+      | without | 23.19, 0.450 | 34.83, 0.267 |
+      | views right after removing haze | 23.41, 0.453 | 34.88, 0.269 |
+      | 1,400 without, then 700 without | 23.12, 0.447 | 34.91, 0.267 |
+      | 1,400 without, then 700 with views | 23.16, 0.451 | 34.87, 0.268 |
+      | the same, views count as much as photos | 23.31, 0.450 | 34.81, 0.269 |
+
+- **It does not help measurably.** PSNR gains 0.0 to 0.2 dB beside the way, LPIPS gets worse by 0.003. The two runs without
+  views differ by 0.1 dB and 0.002 as well. By eye the floor beside the way is a little calmer and softer. Repairing the
+  finished picture in the viewer does far more: there LPIPS gets better by 0.03 to 0.05
+- Right after removing haze is the worst moment: the photos close the holes better than Fixer, and dark spots that it left
+  stay in the scan. An earlier pair (every 8th of all photos held back) lost 0.2 dB. So the views are drawn after two
+  thirds of these steps, which costs one more start of Brush
+- Growing beyond 200,000 splats goes on without the views. With them (2,000 steps, 246,000 splats) it lost 0.26 dB on the
+  way and won 0.12 dB beside it. So a scan of a million splats has even less of Fixer
+- [ ] Not tried: a real NVIDIA card, a large recording. More views, several rounds or views at other places could do more
+
+### 6j. Comparing the photos faster (asked for on 2026-12-28)
+- [x] COLMAP finds and compares details with CUDA if there is an NVIDIA card with driver 580 or newer. Otherwise, or if that
+      fails, crashes or finds too little, it does so on the processor. The list of activities says which it was
+- [x] Moving the photos stays on the processor, the official builds of COLMAP cannot do it on the card. It now stops once
+      a step makes the errors smaller by less than 1e-6: 5.1 instead of 26.9 minutes with 1493 photos (PC with the Iris
+      Xe). Old and new are both 1.31 mm (median) away from a run with 200 more steps
+- [x] The portable version brings COLMAP with CUDA, without its part for neural networks
+- [ ] Not tried: CUDA on a real card. With the 1493 photos the two steps took 24 minutes on the processor
+- [ ] Licence: the part of COLMAP that works on the card (SiftGPU) is free only for education, research and non-profit use
+- [ ] The Docker image still has COLMAP without CUDA
+
+### 6k. Photos from the phone (planned on 2026-12-28, not started, put off)
+Add 20 to 100 photos from a phone to a recording that is on the PC already, for places that the headset saw badly. A web
+page instead of an app: nothing to install, the same for Android and iPhone, and the server with its upload is there. The
+person takes the photos with the normal camera app and picks them all at once on the page. A live camera in the browser
+would need HTTPS. An app could use the same upload later.
+
+The page is the easy part. Whether the photos help is open, so that comes first.
+
+**Step 1: does it help? Without a page, `holoflat process <recording> out.holo --photos <folder>`**
+- [ ] Test photos: 20 to 30 of a room that is scanned already, 1x lens, no flash, similar light, nothing moved
+- [ ] Read the photos: turn them as EXIF says, shrink them to about the 1728 pixels of the headset, focal length from EXIF as
+      a first guess
+- [ ] Find their places after `photos::refine` has corrected the headset. Nothing is known about them, so each is compared
+      with photos from all over the recording (30 photos with every 4th of 1493 are 11,000 pairs, less than the recording
+      itself needs). Then `image_registrator` of COLMAP with `--Mapper.fix_existing_frames 1`, so that they cannot pull
+      the headset photos along
+- [ ] Lens: its own camera with distortion for each phone and zoom, worked out by COLMAP. Then straighten the photos
+      (`image_undistorter`), because everything after that expects `PINHOLE`
+- [ ] Leave out what does not fit: too few details in common, or a place outside of the room. "Phone: 24 of 30 photos placed"
+- [ ] Colours: phones change contrast and colours from place to place. `colors.rs` only knows a factor for each photo and
+      dark corners, so it probably needs a curve for each photo. The headset sets the tone
+- [ ] A list of their own in `Recording`, not `images`. Free floor, starting point, size of the room, the pairs of both eyes
+      and the nearest photo in time all come from `images` and would be wrong with them. They join in `write_dataset`, like
+      the views repaired by Fixer (6i)
+- [ ] Weight: Brush takes all photos equally often, so 30 among 1493 get 2% of the steps. Try listing them several times
+- [ ] Measure with and without them, from the same positions: held-back photos of the headset must not get worse, and
+      held-back photos of the phone have to get clearly better. PSNR and LPIPS, and a look at the places in question
+
+**Go on only if** at least 8 of 10 photos find their place and both measurements are fine. Otherwise stop here.
+
+**Step 2: keep them with the recording**
+- [ ] `phone/*.jpg` in the folder of the recording, allowed in `allowed_file` and described in FORMAT.md. They are part of a
+      `.holoraw`, and older versions ignore them
+- [ ] "Compute again" uses them. The recording in the window shows how many there are and can remove them
+
+**Step 3: the page**
+- [ ] "Add photos from phone" beside a recording shows a QR code with the address of the PC and a key. The key only allows
+      adding photos to this one recording and ends when the window with the code is closed. It is not the key of the headset
+- [ ] `GET /phone`: one page inside the program, no files from the internet. Choose photos, progress for each, try again after
+      an interruption, tips for good photos
+- [ ] `PUT /api/recordings/{id}/phone/{name}` for JPEG up to 32 MB. The PC gives the names and checks that it is a picture
+- [ ] iPhones store HEIC. Safari should hand over JPEG if the page only accepts that, to be tried on a real one
+- [ ] Afterwards the window offers "Compute again", nothing starts by itself
+
+**Known limits:** the connection is not encrypted, like that of the headset, so only in the own network. Things that were
+moved between scan and photos become blurred.
 
 ### 7. Still open
 - [x] Build the app on this PC (see README)
@@ -209,7 +345,8 @@ with 5 cm of play (`pose_prior_mapper`). Three runs each on the 360 photos:
 | depth maps apart afterwards (4.7 mm before) | 11.2 to 11.6 mm | 11.6 to 12.2 mm |
 
 On the artificial recording both are equal (0.8 and 0.9 mm from the true positions). That the depth maps fit less
-well after either of them is not explained yet.
+well after either of them has an explanation since 2026-12-27: they had been laid onto each other with all their faults
+before, see 6h.
 
 When it ends, the Godot export stops the adb server unless `export/android/shutdown_adb_on_exit` is off in the
 editor settings. After that the headset asks again whether this PC may connect.
@@ -219,8 +356,8 @@ editor settings. After that the headset asks again whether this PC may connect.
 2. The line `HoloFlat clock`: is there an exposure time, and does `image` lie shortly before `newest pose`?
 3. Does the hint to move slower come too often? The limits are `WANTED_SMEAR` and `MAX_SMEAR` in
    `recorder.gd`. In dark rooms only about 8 degrees per second pass.
-4. Compute the recording with `--holdout 8`, once as is and once with `--raw`. The lines `Depth maps`,
-   `Photos` and `Brightness` tell what was corrected. `Photos` should be well below 1 pixel; if it stays
+4. Compute the recording with `--holdout 8`, once as is and once with `--raw`. The lines `Photos`,
+   `Depth maps` and `Brightness` tell what was corrected. `Photos` should be well below 1 pixel; if it stays
    above, suspect lens distortion or the time stamps.
 
 ## Results

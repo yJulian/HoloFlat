@@ -119,6 +119,8 @@ jobs:
           $log
           if ($LASTEXITCODE -ne 0) { throw 'computing failed' }
           if ($log -notmatch 'Photos: \d+ of \d+ positions moved') { throw 'COLMAP did not run' }
+          # There is no NVIDIA card here, so this only shows that the right version is in.
+          if ((./tools/colmap/bin/colmap.exe -h 2>&1 | Out-String) -notmatch 'with CUDA') { throw 'COLMAP without CUDA' }
           ./tools/brush/brush_app.exe --version
           if ($LASTEXITCODE -ne 0) { throw 'Brush does not start' }
           ./holoflat.exe info try/room.holo
@@ -138,7 +140,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false # there may be no release to delete
           $files = (Get-Item dist/*).FullName
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            gh release create $env:GITHUB_REF_NAME $files --verify-tag --title "HoloFlat $env:GITHUB_REF_NAME" --generate-notes
+            # A version like v0.1.0-preview comes before the finished one.
+            $early = $env:GITHUB_REF_NAME.Contains('-') ? @('--prerelease') : @()
+            gh release create $env:GITHUB_REF_NAME $files --verify-tag @early --title "HoloFlat $env:GITHUB_REF_NAME" --generate-notes
           } else {
             # Always the newest state of main, in place of the one before.
             gh release delete newest --cleanup-tag --yes 2>$null

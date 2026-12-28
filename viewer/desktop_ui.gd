@@ -19,7 +19,8 @@ const SETTINGS := {
 		["fov", "Field of view", ""],
 		["sharpness", "Resolution", "Lower is quicker, higher is finer"],
 		["splats", "Detail", "How many splats are loaded at most"],
-		["brightness", "Brightness", ""]],
+		["brightness", "Brightness", ""],
+		["fixer", "Repair with NVIDIA Fixer", ""]],
 	"Performance": [
 		["vsync", "V-Sync", "No torn pictures. Off, the mouse reacts a little sooner"],
 		["max_fps", "Frame limit", "Fewer frames keep the PC cool and quiet"],
@@ -30,30 +31,35 @@ const SETTINGS := {
 	"Movement": [
 		["speed", "Speed", "Also with Ctrl and the wheel"],
 		["eye_height", "Eye height", ""],
-		["mouse", "Mouse sensitivity", "For the right button and free look"],
-		["pull", "Left button pulls the picture", "Off, it turns the view like the right button"],
-		["invert", "Swap up and down", "For the right button, free look and the gamepad"]],
+		["mouse", "Mouse sensitivity", "For walking, and the right button while flying"],
+		["pull", "Left button pulls the picture", "While flying. Off, it turns the view like the right button"],
+		["invert", "Swap up and down", "For walking, the right button and the gamepad"]],
 	"Window": [
 		["fullscreen", "Full screen", "F11"],
 		["ui_size", "Size of the controls", ""],
 		["hide_ui", "Hide the controls when idle", "Tab hides them at any time"]],
 }
 const HELP := {
-	"Mouse": [
-		["Left, drag", "Pull the picture along"],
-		["Right, drag", "Look around, as in a game"],
-		["Left, click", "Go there. In the overview: step into the room"],
-		["Wheel", "Step forward or back, zoom in the overview"],
-		["Ctrl + wheel", "Walk faster or slower"]],
+	"Walking": [
+		["Mouse", "Look around, as in a game"],
+		["Esc", "Give the mouse back, a click takes it again"],
+		["Wheel", "Zoom"],
+		["Click", "Go there"]],
+	"Fly, overview": [
+		["Left, drag", "Pull the picture along, turn the overview"],
+		["Right, drag", "Look around, move the overview"],
+		["Click", "Go there. In the overview: step into the room"],
+		["Wheel", "Step forward or back, zoom in the overview"]],
 	"Move": [
 		["W A S D", "Walk"],
 		["Arrows", "Walk and turn"],
 		["Shift", "Faster"],
+		["Ctrl + wheel", "Change the speed"],
 		["Q  E", "Lower and higher"],
 		["1  2  3", "Walk, fly, overview"],
 		["R", "Back to the first view"]],
 	"More": [
-		["F", "Look around without holding a button"],
+		["F", "Take the mouse or give it back, also while flying"],
 		["M", "Measure, Backspace takes back a point"],
 		["P", "Save a picture"],
 		["Tab", "Hide or show the controls"],
@@ -86,11 +92,13 @@ var _start_back: Button
 var _grids: Array[GridContainer] = []
 var _settings := PanelContainer.new()
 var _refresh := {} # setting -> Callable
+var _switches := {} # setting -> [switch, its row, hint]
 var _help := ColorRect.new()
 var _loading_page := ColorRect.new()
 var _loading_text: Label
 var _loading_bar := ProgressBar.new()
 var _message := PanelContainer.new()
+var _message_place := CenterContainer.new()
 var _message_row: HBoxContainer
 var _message_tween: Tween
 var _cross := Panel.new()
@@ -346,6 +354,7 @@ func show_measuring(on: bool) -> void:
 func show_captured(on: bool) -> void:
 	_quiet = on
 	_cross.visible = on
+	_idle = IDLE if on else 0.0 # nobody can click on the bars meanwhile
 
 
 func show_stats(text: String) -> void:
@@ -369,7 +378,7 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_idle += delta
-	var over := _root.is_inside_tree() and get_viewport().gui_get_hovered_control() != null
+	var over := not _quiet and _root.is_inside_tree() and get_viewport().gui_get_hovered_control() != null
 	var off: bool = _hidden or settings.of("hide_ui") and _idle > IDLE and not over and not _settings.visible
 	var want := 0.0 if off or _start.visible else 1.0
 	if _bars.modulate.a != want: # otherwise the picture would be drawn again and again
@@ -580,12 +589,15 @@ func _build_settings() -> void:
 func _setting(name_: String, title: String, hint: String) -> Control:
 	var words := _column(0, [_line(title, 14, TEXT, 500)])
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if hint != "":
-		words.add_child(label(hint, 12, MUTED, 400))
+	var below := label(hint, 12, MUTED, 400)
+	below.visible = hint != ""
+	words.add_child(below)
 	if settings.of(name_) is bool:
 		var b := _switch(settings.of(name_), func(on: bool) -> void: settings.put(name_, on))
 		_refresh[name_] = func() -> void: b.set_pressed_no_signal(settings.of(name_)); b.queue_redraw()
-		return _row(12, [words, b])
+		var row := _row(12, [words, b])
+		_switches[name_] = [b, row, below]
+		return row
 	var value := _line_whole(words_for(name_, settings.of(name_)), 13, Color(TEXT, 0.85), 550)
 	value.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	var all: Array = Settings.CHOICES.get(name_, [])
@@ -606,6 +618,15 @@ func _setting(name_: String, title: String, hint: String) -> Control:
 	return _column(3, [_row(12, [words, value]), s])
 
 
+## Greys out a switch that this PC cannot offer. `hint` tells why, or how it is going.
+func limit(name_: String, possible: bool, hint: String) -> void:
+	var s: Array = _switches[name_]
+	s[0].disabled = not possible
+	s[1].modulate.a = 1.0 if possible else 0.45
+	s[2].text = hint
+	s[2].visible = hint != ""
+
+
 static func words_for(name_: String, value: Variant) -> String:
 	match name_:
 		"fov": return "%d°" % roundi(value)
@@ -624,7 +645,8 @@ static func thousands(n: int) -> String:
 func toggle_settings() -> void:
 	_settings.visible = not _settings.visible
 	_tools.visible = not _settings.visible
-	_bars.offset_right = -SETTINGS_WIDTH if _settings.visible else 0 # the bars move aside
+	_bars.offset_right = -SETTINGS_WIDTH if _settings.visible else 0 # everything else moves aside
+	_message_place.offset_right = _bars.offset_right
 	_idle = 0.0
 
 
@@ -641,7 +663,7 @@ func _build_help() -> void:
 	_help.visible = false
 	_help.gui_input.connect(func(e: InputEvent) -> void:
 		if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
-			toggle_help())
+			pressed.emit("help"))
 	_root.add_child(_help)
 	var groups := {}
 	for g: String in HELP:
@@ -658,12 +680,13 @@ func _build_help() -> void:
 			column.add_child(_row(8, [place, _line_whole(h[1], 13, Color(TEXT, 0.85), 450)]))
 		groups[g] = column
 	var pad := label("A gamepad works too: sticks to walk and look, triggers to go up and down.", 12, MUTED)
-	var left := _column(24, [groups["Mouse"], groups["Move"]])
-	var title := _row(8, [_line_whole("Mouse and keys", 18, TEXT, 650), _space(), _tool("close", "", "Close  (Esc)", toggle_help)])
+	var left := _column(24, [groups["Walking"], groups["Move"]])
+	var right := _column(24, [groups["Fly, overview"], groups["More"]])
+	var title := _row(8, [_line_whole("Mouse and keys", 18, TEXT, 650), _space(), _tool("close", "", "Close  (Esc)", pressed.emit.bind("help"))])
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", _thin(Color(BACKGROUND, 1.0), 18, 28, 20))
 	card.mouse_filter = Control.MOUSE_FILTER_PASS # a click anywhere closes it
-	card.add_child(_column(14, [title, _row(44, [left, groups["More"]]), pad]))
+	card.add_child(_column(14, [title, _row(44, [left, right]), pad]))
 	_center(card, _help)
 
 
@@ -688,12 +711,11 @@ func _build_message() -> void:
 	_message.add_child(_message_row)
 	_message.visible = false
 	_message.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var place := CenterContainer.new()
-	place.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	place.offset_top = 82
-	place.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	place.add_child(_message)
-	_root.add_child(place)
+	_message_place.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_message_place.offset_top = 82
+	_message_place.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_message_place.add_child(_message)
+	_root.add_child(_message_place)
 
 
 ## A short text at the top. `button` is a text and `action` what it does.

@@ -161,21 +161,21 @@ pub fn holes(rec: &Recording, splats: &[Splat], surfaces: &[Splat], most: usize)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::recording::{ImageFrame, Pose, Session};
     use glam::Quat;
 
-    struct Wall(Recording);
+    pub struct Wall(pub Recording);
     impl Drop for Wall {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0.dir);
         }
     }
 
-    /// Depth maps from places 10 cm apart that all look at a wall 3 m in front of the first one.
+    /// Depth maps from places 10 cm and a second apart that all look at a wall 3 m in front of the first one.
     /// `measure` changes what the sensor says: map, column, row, millimetres.
-    fn wall(name: &str, maps: usize, measure: impl Fn(usize, u32, u32) -> u16) -> Wall {
+    pub fn wall(name: &str, maps: usize, measure: impl Fn(usize, u32, u32) -> u16) -> Wall {
         let dir = std::env::temp_dir().join(format!("holoflat-clean-{name}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("depth")).unwrap();
         let pose = |i: usize| Pose { pos: [i as f32 * 0.1, 1.5, 0.0], rot: [0.0, 0.0, 0.0, 1.0] };
@@ -184,15 +184,16 @@ mod tests {
                 let file = format!("depth/{i}.bin");
                 let mm = (0..80 * 80).flat_map(|k| measure(i, k % 80, k / 80).to_le_bytes()).collect::<Vec<u8>>();
                 std::fs::write(dir.join(&file), mm).unwrap();
-                DepthFrame { file, t_ns: 0, w: 80, h: 80, tan: [-1.0, 1.0, 1.0, -1.0], pose: pose(i) }
+                let t_ns = i as i64 * 1_000_000_000;
+                DepthFrame { file, t_ns, w: 80, h: 80, tan: [-1.0, 1.0, 1.0, -1.0], pose: pose(i), wrong: vec![] }
             })
             .collect();
         let photo = |i| ImageFrame {
             file: String::new(), t_ns: 0, cam: "left".into(), w: 80, h: 80, fx: 40.0, fy: 40.0, cx: 40.0, cy: 40.0,
-            pose: pose(i), gain: [1.0; 3],
+            pose: pose(i), gain: [1.0; 3], shade: Default::default(),
         };
         let session = Session { version: 1, title: String::new(), kind: Default::default() };
-        Wall(Recording { dir: dir.clone(), session, images: (0..maps).map(photo).collect(), depths })
+        Wall(Recording { dir: dir.clone(), session, images: (0..maps).map(photo).collect(), depths, beside: vec![] })
     }
 
     fn at(x: f32, y: f32, z: f32) -> Splat {

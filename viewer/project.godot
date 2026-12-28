@@ -9,6 +9,10 @@ boot_splash/show_image.windows=false
 boot_splash/bg_color.windows=Color(0.05, 0.06, 0.08, 1)
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[audio]
+
+driver/enable_input.android=true
+
 [debug]
 
 file_logging/enable_file_logging=true

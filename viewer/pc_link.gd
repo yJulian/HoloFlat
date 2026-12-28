@@ -144,19 +144,27 @@ func call_json(method: HTTPClient.Method, path: String, body: Variant = null) ->
 	return JSON.parse_string(text)
 
 
+## `other_key` takes the place of the own key, which nobody but the own PC may see.
 func _send(method: HTTPClient.Method, path: String, data: PackedByteArray, target := "", timeout := 30.0,
-		base := "") -> PackedByteArray:
+		base := "", other_key: Variant = null) -> PackedByteArray:
 	error = ""
 	var http := HTTPRequest.new()
 	http.use_threads = true
 	http.timeout = 0.0 if target != "" else timeout
 	http.download_file = target
 	add_child(http)
-	var headers := PackedStringArray(["Authorization: Bearer " + key, "Content-Type: application/json"])
+	var headers := PackedStringArray(["Authorization: Bearer " + (key if other_key == null else str(other_key)), "Content-Type: application/json"])
 	var r := [HTTPRequest.RESULT_CANT_CONNECT, 0, [], PackedByteArray()]
 	var address := url if base == "" else base # still empty until the PC is found
 	if address != "" and http.request_raw(address + path, headers, method, data) == OK:
-		r = await http.request_completed
+		var done := []
+		http.request_completed.connect(func(result: int, code: int, answer_headers: PackedStringArray, answer: PackedByteArray) -> void:
+			done.append_array([result, code, answer_headers, answer]))
+		while done.is_empty():
+			if target != "" and http.get_body_size() > 0:
+				progress.emit("Loading the scan", float(http.get_downloaded_bytes()) / http.get_body_size())
+			await get_tree().process_frame
+		r = done
 	http.queue_free()
 	status = r[1] if r[0] == HTTPRequest.RESULT_SUCCESS else 0
 	if r[0] != HTTPRequest.RESULT_SUCCESS:
@@ -179,9 +187,36 @@ func list_scans() -> Variant:
 
 ## Loads a scan and keeps it for use without the PC. Returns its path or "".
 func fetch(id: String) -> String:
+	return await _fetch(id, "/api/scans/" + id)
+
+
+## The invitation to the meeting with this code, see docs/FORMAT.md. Null if there is none. Needs no pairing.
+func join(code: String) -> Variant:
+	var r := await _send(HTTPClient.METHOD_POST, "/api/meetings/join", JSON.stringify({ "code": code }).to_utf8_buffer(), "", 10.0, "", "")
+	var invitation: Variant = null if r.is_empty() else JSON.parse_string(r.get_string_from_utf8())
+	if status == 401:
+		error = "There is no meeting with this code at %s." % address()
+	return invitation
+
+
+## The scan of a meeting, only loaded if it is not here yet. Returns its path or "".
+func fetch_for(invitation: Dictionary) -> String:
+	error = ""
+	var here := FileAccess.open(scan_file(invitation.scan), FileAccess.READ)
+	if here and here.get_length() == int(invitation.bytes):
+		return scan_file(invitation.scan)
+	here = null # a file that is open cannot be replaced
+	return await _fetch(invitation.scan, "/api/meetings/scan", invitation.key)
+
+
+static func scan_file(id: String) -> String:
+	return "user://scans/%s.holo" % id.validate_filename()
+
+
+func _fetch(id: String, path: String, with: Variant = null) -> String:
 	DirAccess.make_dir_recursive_absolute("user://scans")
-	var target := "user://scans/%s.holo" % id.validate_filename()
-	await _send(HTTPClient.METHOD_GET, "/api/scans/" + id, PackedByteArray(), target + ".part")
+	var target := scan_file(id)
+	await _send(HTTPClient.METHOD_GET, path, PackedByteArray(), target + ".part", 30.0, "", with)
 	if error != "":
 		return ""
 	DirAccess.rename_absolute(target + ".part", target)

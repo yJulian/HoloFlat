@@ -313,7 +313,30 @@ moved between scan and photos become blurred.
 - [ ] On the headset: do both models appear and fit, does changing between hands and controllers work, are 0.25 seconds
       right for the shortest pinch, is the frame rate the same
 
-### 7. Still open- [x] Build the app on this PC (see README)
+### 6m. Meeting others in a scan (asked for on 2026-12-28)
+Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatars SDK exists only for Unity, and version
+40.0.1 is its last one. There is no way into Godot and no export of the own avatar. So everybody is an egg for now.
+
+- [x] The PC passes on poses and voices (`crates/holo-pc/src/meeting.rs`) and hands out the scan. A code opens this one scan
+      and this one meeting, not the access key
+- [x] `viewer/meeting.gd` (connection), `viewer/egg.gd` (the others), `viewer/voice.gd` (microphone, mu-law, 128 kbit/s, only while
+      somebody speaks)
+- [x] Colour and name, chosen in the headset
+- [x] `viewer/tests/meeting.gd` lets two people meet over a real connection
+- [ ] On two headsets: is the microphone allowed and loud enough, is there an echo from the loudspeakers, how late is the
+      voice, does the frame rate stay
+- [ ] Hands of the others, umlauts in names
+- [ ] In the same real room: put everybody where they really stand, with shared anchors (`OpenXRMetaColocationDiscoveryExtension`)
+- [x] Over the internet, directly between the headsets (`viewer/direct_meeting.gd`, WebRTC with the plugin webrtc-native). No PC
+      has to run, the scan comes from whoever has it. A guest knocks and somebody inside opens
+- [x] The meeting point on Cloudflare (`cloudflare/worker.js`), and the same for an own server (`crates/holo-meet`,
+      `packaging/meet`). One test for both
+- [x] `viewer/tests/direct.gd`: three people, broken connections, and all of it over a TURN server (coturn)
+- [ ] On two headsets in two networks, on a deployed Worker, with the TURN server of Cloudflare
+- [ ] Networks without UDP: the library knows TURN only over UDP
+- [ ] The viewer for the PC over the internet: it is one file, and the plugin would have to lie beside it
+### 7. Still open
+- [x] Build the app on this PC (see README)
 - [x] Install it on the headset (2026-12-26, over Wi-Fi)
 - [ ] Go through the list below with a real recording
 - [ ] Lens distortion: only stored so far. If the log shows values other than 0, hand them to COLMAP

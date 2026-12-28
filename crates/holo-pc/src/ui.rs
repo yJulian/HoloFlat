@@ -236,6 +236,9 @@ impl eframe::App for Window {
                     column(ui, right, |ui| {
                         if let Some(s) = &snap {
                             connection(ui, s, &polled.lan, self.opt.port);
+                            if !s.meetings.is_empty() {
+                                meetings(ui, s);
+                            }
                         }
                         if let Ok(app) = &self.server {
                             let loading = self.transfer.lock().unwrap().as_ref().is_some_and(|t| t.text == LOADING_FIXER);
@@ -748,6 +751,20 @@ fn connection(ui: &mut Ui, s: &Snapshot, lan: &Lan, port: u16) {
                 ui.painter().circle_filled(rect.center(), 4.0, color);
                 ui.add(Label::new(RichText::new(text).size(13.0).color(WEAK)).wrap());
             });
+        }
+    });
+}
+
+/// Who meets in which scan, with the code for others.
+fn meetings(ui: &mut Ui, s: &Snapshot) {
+    card(ui, "Meetings", |_| {}, |ui| {
+        for m in &s.meetings {
+            let (a, b) = m.code.split_at(3);
+            row(ui, |ui| ui.label(strong(format!("{a} {b}"), 19.0).color(ACCENT)), |ui| {
+                ui.add(Label::new(strong(&m.title, 14.5)).truncate());
+            });
+            let names: Vec<&str> = m.people.iter().map(|p| p.name.as_str()).collect();
+            hint(ui, &if names.is_empty() { "Nobody is there".into() } else { names.join(", ") });
         }
     });
 }

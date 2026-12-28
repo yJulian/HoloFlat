@@ -21,6 +21,7 @@ foreach ($v in 'JAVA_HOME', 'ANDROID_HOME') {
 New-Item -ItemType Directory -Force $Cache, $Out | Out-Null
 $godot = Get-Godot 'android_source.zip'
 $vendors = Get-Unpacked 'openxr' 'https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.2.1-stable/godotopenxrvendorsaddon.zip' 'feeac18cae3274b007607ddd032bdf4aaf3f1f60cba13619b7d7e02019dee2f8'
+$webrtc = Get-Unpacked 'webrtc' 'https://github.com/godotengine/webrtc-native/releases/download/1.2.2-stable/godot-extension-webrtc_native.zip' '98e9446921740d995bd9ca1be48798dc3c2ceed51e044a25ce18b3cff11f56e5'
 
 # With a daemon that stays, the export would not return for hours.
 $env:GRADLE_OPTS = '-Dorg.gradle.daemon=false'
@@ -30,8 +31,10 @@ Invoke-Checked 'the Android library' { & $gradle -p quest-plugin --quiet assembl
 $project = "$Cache/quest"
 Copy-Viewer $project
 Copy-Item quest-plugin/build/outputs/aar/*-release.aar "$project/addons/holoflat_quest/holoflat-quest.aar"
-$addon = Get-ChildItem $vendors -Recurse -Directory -Filter 'godotopenxrvendors' | Select-Object -First 1
-Copy-Item $addon.FullName "$project/addons" -Recurse -Force # the libraries are in a hidden folder
+foreach ($a in @($vendors, 'godotopenxrvendors'), @($webrtc, 'webrtc_native')) {
+    $addon = Get-ChildItem $a[0] -Recurse -Directory -Filter $a[1] | Select-Object -First 1
+    Copy-Item $addon.FullName "$project/addons" -Recurse -Force # some of the libraries are in a hidden folder
+}
 
 # It would stop the adb of the whole PC at the end, and the headset asks again whether this PC may connect.
 $path = { param($p) $p.Replace('\', '/') }
@@ -80,7 +83,7 @@ $code = foreach ($e in $zip.Entries | Where-Object Name -Like 'classes*.dex') {
     $r.Dispose()
 }
 $zip.Dispose()
-foreach ($p in 'libgodot_android', 'libopenxr_loader', 'libgodotopenxrvendors') {
+foreach ($p in 'libgodot_android', 'libopenxr_loader', 'libgodotopenxrvendors', 'libwebrtc_native') {
     if (-not ($parts -like "lib/arm64-v8a/$p*")) { throw "$p is missing in the app" }
 }
 if (-not ($code -match 'de/holoflat/quest/HeadsetCameras')) { throw 'the Android library is missing in the app' }

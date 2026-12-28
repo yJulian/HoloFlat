@@ -2,15 +2,17 @@
 
 use crate::backend::{Backend, Job};
 use crate::fixer::{Fixer, Repairer};
+use crate::meeting::{self, MeetingView, Meetings};
 use crate::recording::{allowed_file, Session};
 use crate::usb::Cable;
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
+use axum::serve::ListenerExt;
 use axum::{body::Bytes, Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -181,6 +183,7 @@ pub struct Snapshot {
     /// In the order they were queued.
     pub jobs: Vec<JobView>,
     pub log: Vec<(SystemTime, String)>,
+    pub meetings: Vec<MeetingView>,
 }
 
 struct Entry {
@@ -211,11 +214,12 @@ pub struct App {
     settings: Mutex<Settings>,
     log: Mutex<VecDeque<(SystemTime, String)>>,
     print: AtomicBool,
+    pub(crate) meetings: Meetings,
 }
 
-type Shared = Arc<App>;
+pub(crate) type Shared = Arc<App>;
 
-struct Fail(StatusCode, String);
+pub(crate) struct Fail(pub StatusCode, pub String);
 
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
@@ -233,7 +237,7 @@ fn bad(msg: &str) -> Fail {
     Fail(StatusCode::BAD_REQUEST, msg.into())
 }
 
-fn missing(msg: &str) -> Fail {
+pub(crate) fn missing(msg: &str) -> Fail {
     Fail(StatusCode::NOT_FOUND, msg.into())
 }
 
@@ -244,7 +248,7 @@ pub fn random_hex(bytes: usize) -> Result<String> {
 }
 
 /// Six digits, short enough to enter with a controller.
-fn new_code() -> Result<String> {
+pub(crate) fn new_code() -> Result<String> {
     let n = u32::from_str_radix(&random_hex(4)?, 16)?;
     Ok(format!("{:06}", n % 1_000_000))
 }
@@ -283,6 +287,7 @@ impl App {
             settings: Mutex::new(settings.unwrap_or_default()),
             log: Mutex::default(),
             print: AtomicBool::new(false),
+            meetings: Meetings::default(),
         });
         let weak = Arc::downgrade(&app);
         std::thread::spawn(move || {
@@ -308,6 +313,7 @@ impl App {
             upload: self.uploads.lock().unwrap().values().max_by_key(|u| u.last).cloned(),
             jobs,
             log: self.log.lock().unwrap().iter().cloned().collect(),
+            meetings: self.meetings.views(),
         }
     }
 
@@ -465,7 +471,7 @@ impl App {
         recording_folder(&self.data).join(id)
     }
 
-    fn scan(&self, id: &str) -> PathBuf {
+    pub(crate) fn scan(&self, id: &str) -> PathBuf {
         scan_folder(&self.data).join(format!("{id}.holo"))
     }
 
@@ -586,7 +592,7 @@ pub(crate) fn is_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn check_id(id: &str) -> Result<(), Fail> {
+pub(crate) fn check_id(id: &str) -> Result<(), Fail> {
     is_id(id).then_some(()).ok_or_else(|| missing("unknown id"))
 }
 
@@ -596,13 +602,14 @@ fn ip(peer: &Peer) -> Option<IpAddr> {
     peer.as_ref().map(|p| p.0 .0.ip())
 }
 
+/// The key that came with a request, "" without one.
+pub(crate) fn bearer(headers: &HeaderMap) -> &str {
+    let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    given.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("")
+}
+
 async fn auth(State(app): State<Shared>, peer: Peer, req: Request, next: Next) -> Response {
-    let given = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
+    let given = bearer(req.headers());
     let same =
         given.len() == app.token.len() && given.bytes().zip(app.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
     app.seen(ip(&peer), same);
@@ -828,9 +835,14 @@ pub fn router(app: Shared) -> Router {
         .route("/api/recordings/{id}/job", post(start_job).get(job_status).delete(cancel_job))
         .route("/api/scans", get(list_scans))
         .route("/api/scans/{id}", get(get_scan))
+        .route("/api/meetings", post(meeting::open))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
-        .route("/api/pair", post(pair)) // after the auth layer, so reachable without a key
+        // After the auth layer, so reachable without the access key.
+        .route("/api/pair", post(pair))
+        .route("/api/meetings/join", post(meeting::join))
+        .route("/api/meetings/scan", get(meeting::scan))
+        .route("/api/meetings/live", get(meeting::live))
         .with_state(app)
 }
 
@@ -860,6 +872,8 @@ pub async fn serve(
         }
     });
     let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    // Small messages, such as those of a meeting, must not wait for more to come.
+    let listener = listener.tap_io(|s| drop(s.set_nodelay(true)));
     axum::serve(listener, service).with_graceful_shutdown(shutdown).await?;
     Ok(())
 }

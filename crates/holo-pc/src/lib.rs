@@ -7,6 +7,7 @@ pub mod depth;
 pub mod draw;
 pub mod fixer;
 pub mod lan;
+pub mod meeting;
 pub mod photos;
 pub mod prepare;
 pub mod raw;

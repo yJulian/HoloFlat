@@ -14,3 +14,8 @@ __pycache__/
 /viewer/addons/holoflat_quest/*.aar
 /viewer/addons/godotopenxrvendors
 /viewer/android
+/viewer/addons/webrtc_native
+/cloudflare/.wrangler
+/cloudflare/.dev.vars
+node_modules
+/packaging/meet/.env

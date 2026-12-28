@@ -538,30 +538,33 @@ func show_keypad(title: String, hint: String, value: String, length: int, dot: b
 	return _start(title, _row(44, [left, grid]), back)
 
 
-## Letters instead of digits. Nothing at all is fine as well.
-func show_letters(title: String, hint: String, value: String, length: int, confirm: String, done: Callable, back: Callable) -> int:
-	var shown := _line("", 46, TEXT, 600)
+## Letters instead of digits. Nothing at all is fine as well. ddress: small letters, digits and what else a server
+## or its password needs.
+func show_letters(title: String, hint: String, value: String, length: int, confirm: String, done: Callable, back: Callable,
+		address := false) -> int:
+	var shown := _line("", 32 if address else 46, TEXT, 600)
 	shown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var field := PanelContainer.new()
 	field.add_theme_stylebox_override("panel", box(RAIL, 24, 18, LINE_HOVER))
 	field.add_child(shown)
 	var text := [value] # an array, because lambdas copy plain values
 	shown.text = value if value != "" else " "
+	var keys := ("1234567890abcdefghijklmnopqrstuvwxyz.-:" if address else "ABCDEFGHIJKLMNOPQRSTUVWXYZ").split("")
+	keys.push_back("erase")
 	var type := func(k: String) -> void:
 		if k == "erase":
 			text[0] = text[0].left(-1)
 		elif text[0].length() < length and not (k == " " and (text[0] == "" or text[0].ends_with(" "))):
-			text[0] += k if text[0] == "" or text[0].ends_with(" ") else k.to_lower()
+			text[0] += k if address or text[0] == "" or text[0].ends_with(" ") else k.to_lower()
 		shown.text = text[0] if text[0] != "" else " "
 	var grid := GridContainer.new()
-	grid.columns = 9
+	grid.columns = 10 if address else 9
 	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
-	for i in 27:
-		var k := char(65 + i) if i < 26 else "erase"
-		var b := button(k if i < 26 else "", type.bind(k))
-		b.custom_minimum_size = Vector2(84, 84)
+	for k in keys:
+		var b := button(k if k != "erase" else "", type.bind(k))
+		b.custom_minimum_size = Vector2(72, 74) if address else Vector2(84, 84)
 		b.add_theme_font_size_override("font_size", 32)
 		_style(b, SURFACE, SURFACE_HOVER, 24)
 		if k == "erase":
@@ -571,15 +574,17 @@ func show_letters(title: String, hint: String, value: String, length: int, confi
 	var space := button("Space", type.bind(" "))
 	space.custom_minimum_size.x = 360
 	var ok := button(confirm, func() -> void: done.call(text[0].strip_edges()), true)
-	var last := _row(18, [space, ok])
+	var last := _row(18, [ok] if address else [space, ok])
+	if address:
+		space.free()
 	last.alignment = BoxContainer.ALIGNMENT_CENTER
 	var column := _column(20, [label(hint, 25, MUTED), field, grid, last])
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	return _start(title, column, back)
 
 
-## How the others see the person, `me` as in Meeting.me(), and the way into a meeting.
-func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: Callable, join: Callable) -> int:
+## How the others see the person, `me` as in Meeting.me(), and the way into a meeting. `others` are more buttons.
+func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: Callable, join: Callable, others := []) -> int:
 	var egg := EggPicture.new()
 	egg.color = me.color
 	egg.custom_minimum_size = Vector2(190, 230)
@@ -613,7 +618,7 @@ func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: C
 	card.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
 	card.add_child(_row(30, [left, right]))
 	var column := _column(26, [card, label("To open a meeting, step into a scan and choose \"Meet here\" in its menu. Everybody else enters the code from there. The scan comes along.", 23, MUTED),
-			_buttons([["Enter the code of a meeting", join]])])
+			_buttons([["Enter the code of a meeting", join]] + others)])
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	select("meet")
 	return _start(SECTIONS.meet, column)

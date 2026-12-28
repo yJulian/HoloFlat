@@ -222,22 +222,65 @@ Several people can be in the same scan, see each other as eggs and talk. An egg 
 bends while they speak. Up to 8 people fit into a meeting.
 
 1. Everybody: choose a colour and a name below **Meet**.
-2. One person steps into a scan that is on the PC, opens the menu and chooses **Meet here**. A code appears, also in the
-   HoloFlat window on the PC.
+2. One person steps into a scan, opens the menu, chooses **Meet here** and then the way. A code appears.
 3. The others choose **Meet**, **Enter the code of a meeting**. The headset loads the scan by itself if it is not there
-   yet. Nobody but the host has to be paired with the PC.
+   yet.
 
-The PC has to run during the meeting, because everything goes through it. All headsets must reach it: in the same Wi-Fi, or
-through a VPN. The connection is not encrypted, so do not open the port to the internet. Whoever has the code gets this
-one scan and nothing else.
+| | Over the internet | Over the PC |
+| --- | --- | --- |
+| Code | 9 digits, and somebody inside has to let you in | 6 digits, also in the HoloFlat window on the PC |
+| Needs | a [meeting server](#meetings-over-the-internet) once, no PC | the PC with the scan, reached by all: in the same Wi-Fi or through a VPN |
+| Heads, voices and the scan go | from headset to headset, encrypted | through the PC, not encrypted. Do not open its port to the internet |
+
+Whoever comes in gets a copy of this one scan and nothing else.
 
 **In the same real room, take care:** the eggs are not where the others really stand, so you can bump into each other.
 
 To look from a PC as well, start `HoloFlat-Viewer.exe -- --server http://<PC>:47110 --meet <code>`. It hears the others but
 does not speak.
 
-## Build the Quest app
+### Meetings over the internet
 
+The headsets need a place where they find each other. It only learns names, colours, the IP addresses of the headsets and
+who is in a meeting. Everything else goes directly between them. In some networks that is not possible, then a relay (TURN)
+passes on the encrypted data. People in a meeting can find out each other's IP address.
+
+**On Cloudflare**, without a server of your own. The free plan is enough: one object holds all meetings and cannot use up
+the free time even if it never stops, and [1,000 GB per month](https://developers.cloudflare.com/realtime/turn/faq/) of the
+relay are free. Needed: an account there and [Node](https://nodejs.org).
+
+```powershell
+cd cloudflare
+npx wrangler login
+npx wrangler deploy                          # shows the address: meet.<your name there>.workers.dev
+npx wrangler secret put MEET_PASSWORD        # small letters, digits, dots and hyphens
+```
+
+That already works for most networks. For the relay, create a TURN key in the
+[dashboard](https://developers.cloudflare.com/realtime/turn/generate-credentials/) (Realtime) and store both parts:
+
+```powershell
+npx wrangler secret put TURN_KEY_ID
+npx wrangler secret put TURN_KEY_API_TOKEN
+```
+
+Everybody types the address in once, below **Meet**, **Meeting server**. Only who opens meetings needs the password; the
+headset asks for it.
+
+**On your own server** with podman or docker, x86 or ARM, and a domain that points to it. Open the ports 80 and 443 (TCP),
+3478 (UDP and TCP) and 49160 to 49359 (UDP).
+
+```sh
+git clone https://github.com/yJulian/HoloFlat && cd HoloFlat/packaging/meet
+cp example.env .env && nano .env
+podman-compose up -d        # or: docker compose up -d
+```
+
+Without root, podman may only use the ports 80 and 443 after `sudo sysctl net.ipv4.ip_unprivileged_port_start=80`. If the
+server has a proxy already, leave out the service `proxy` and send the domain to `127.0.0.1:47120`, with WebSockets and
+`X-Forwarded-For`.
+
+## Build the Quest app
 Needed once: Java 17, the Android SDK, Godot 4.7.2 with its export templates and the OpenXR addon. With
 [scoop](https://scoop.sh) on Windows (the last command asks to accept the licence of the Android SDK):
 
@@ -250,8 +293,8 @@ android sdk install platforms/android-36 build-tools/36.1.0 platform-tools
 - Open a new terminal afterwards, so that `JAVA_HOME` and `ANDROID_HOME` are set.
 - In Godot, install the export templates (Editor > Manage Export Templates) and enter the folders of
   Java and the Android SDK (Editor Settings > Export > Android).
-- Unpack [`godotopenxrvendors`](https://github.com/GodotVR/godot_openxr_vendors/releases) 5.2.1 into
-  `viewer/addons`.
+- Unpack [`godotopenxrvendors`](https://github.com/GodotVR/godot_openxr_vendors/releases) 5.2.1 and
+  [`webrtc_native`](https://github.com/godotengine/webrtc-native/releases) 1.2.2 into `viewer/addons`.
 
 Then, from the main folder:
 
@@ -281,10 +324,17 @@ it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all cor
 
 `cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
 
-`viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd` and `viewer/tests/meeting.gd` test the headset app on the desktop, `viewer/tests/desktop.gd`
-uses the viewer on the PC with mouse and keyboard. The first lines of each file say how to start it.
+`viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd`, `viewer/tests/meeting.gd` and
+`viewer/tests/direct.gd` test the headset app on the desktop, `viewer/tests/desktop.gd` uses the viewer on the PC with
+mouse and keyboard. The first lines of each file say how to start it.
+
+The Worker has to pass the same test as the server. In one terminal, from `cloudflare`:
+`npx wrangler dev --port 47122 --var MEET_PASSWORD:pass`. In another one, with `MEET_TEST_PORT` set to `47122`:
+`cargo test -p holo-meet`.
 
 ## License
 
 [MIT](LICENSE). The font [Inter](https://github.com/rsms/inter) in `viewer/fonts` has its own licence, the
-[SIL Open Font License](viewer/fonts/LICENSE.txt).
+[SIL Open Font License](viewer/fonts/LICENSE.txt). The app for the headset contains
+[webrtc-native](https://github.com/godotengine/webrtc-native) (MIT) with libdatachannel and libjuice (MPL 2.0), Mbed TLS,
+usrsctp, libsrtp and plog. Their sources and licences are linked there.

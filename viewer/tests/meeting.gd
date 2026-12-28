@@ -6,7 +6,7 @@ extends Node
 const MAIN := preload("res://main.tscn")
 
 var main: Node
-var other := Meeting.new() # the second person
+var other := PcMeeting.new() # the second person
 var head := Transform3D.IDENTITY
 var failed := false
 
@@ -36,6 +36,8 @@ func _ready() -> void:
 	await until(func() -> bool: return main.cloud != null and not main.ui.is_open())
 	main.scan_menu()
 	await click("Meet here")
+	if DirectMeeting.is_possible():
+		await click("Over the PC")
 	await until(func() -> bool: return main.meeting != null and main.meeting.people == 1)
 	check(find_text("You are alone so far") != null and find_text("Code") != null, "the meeting is open and shows its code")
 	await shot("alone")
@@ -49,7 +51,7 @@ func _ready() -> void:
 	check(await guest.join("nobody") == null and guest.error.contains("no meeting with this code"), "a wrong code: " + guest.error)
 	var invitation: Variant = await guest.join(code)
 	check(invitation is Dictionary and invitation.scan == scan.id, "the code leads to the scan")
-	var file := PcLink._scan_file(scan.id)
+	var file := PcLink.scan_file(scan.id)
 	DirAccess.remove_absolute(file)
 	var steps := []
 	guest.progress.connect(func(_t: String, f: float) -> void: steps.push_back(f))
@@ -103,7 +105,7 @@ func _ready() -> void:
 	await until(func() -> bool: return main.meeting.people == 0)
 	await until(func() -> bool: return main.meeting.people == 2)
 	check(main.meeting.people == 2, "a broken connection comes back")
-	other.queue_free()
+	other.leave()
 	await until(func() -> bool: return main.meeting.people == 1)
 	check(main.meeting._eggs.is_empty(), "whoever leaves is gone")
 	main.meeting._key = "old"

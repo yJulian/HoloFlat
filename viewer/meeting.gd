@@ -1,9 +1,9 @@
 class_name Meeting
 extends Node3D
-## Several people in the same scan. The PC program passes on what each of them sends, see docs/FORMAT.md. All others
-## are eggs below this node, in the coordinates of the scan.
+## Several people in the same scan. All others are eggs below this node, in the coordinates of the scan. How heads and
+## voices get to them is up to PcMeeting (over the PC) and DirectMeeting (from headset to headset).
 
-signal entered(place: int) # once, with the number of the own place
+signal entered(place: int) # once; everybody starts at the same spot of the scan
 signal changed # who is there, or the connection
 signal over(why: String) # for good; everything else is tried again
 
@@ -21,23 +21,23 @@ var code := ""
 var people := 0 # with oneself, 0 without a connection
 var voice := Voice.new()
 
-var _url := ""
-var _key := ""
 var _self := {} # what me() returns
-var _head := Callable()
-var _socket: WebSocketPeer
-var _greeted := false
+var _head := Callable() # where the own head is
 var _me := 0
 var _met := false
 var _eggs := {} # number -> Egg
-var _time := 0.0 # since the last pose, or since the connection began or ended
+var _last_pose := 0.0
 
 
-## How the others see and call the person: { color, name }. Without a name the PC makes one up.
+## How the others see and call the person: { color, name }. Without a name they get one.
 static func me() -> Dictionary:
+	return { "color": setting("color", COLORS[5]), "name": setting("name", "") }
+
+
+static func setting(what: String, otherwise: Variant) -> Variant:
 	var c := ConfigFile.new()
 	c.load(SETTINGS)
-	return { "color": c.get_value("me", "color", COLORS[5]), "name": c.get_value("me", "name", "") }
+	return c.get_value("me", what) if c.has_section_key("me", what) else otherwise
 
 
 static func set_me(what: String, value: Variant) -> void:
@@ -47,16 +47,19 @@ static func set_me(what: String, value: Variant) -> void:
 	c.save(SETTINGS)
 
 
-## `invitation` is the answer of the PC with its address as "url", `head` returns where the own head is.
-func join(invitation: Dictionary, as_whom: Dictionary, head: Callable) -> void:
-	code = invitation.code
-	_url = invitation.url.replace("http://", "ws://").replace("https://", "wss://") + "/api/meetings/live"
-	_key = invitation.key
-	_self = as_whom
-	_head = head
+## The code in groups of three digits.
+static func readable(code_: String) -> String:
+	var parts := PackedStringArray()
+	for i in range(0, code_.length(), 3):
+		parts.push_back(code_.substr(i, 3))
+	return " ".join(parts)
+
+
+func _ready() -> void:
 	add_child(voice)
-	voice.said.connect(func(packet: PackedByteArray) -> void: _send(SPEECH, packet))
-	_connect()
+	voice.said.connect(func(packet: PackedByteArray) -> void:
+		if people > 0:
+			_tell(PackedByteArray([SPEECH]) + packet))
 
 
 ## Of the others.
@@ -67,71 +70,37 @@ func names() -> PackedStringArray:
 	return list
 
 
-func _connect() -> void:
-	_socket = WebSocketPeer.new()
-	_socket.handshake_headers = PackedStringArray(["Authorization: Bearer " + _key])
-	_greeted = false
-	_time = 0.0
-	_socket.connect_to_url(_url)
-
-
-func _exit_tree() -> void:
-	if _socket:
-		_socket.close()
-
-
 func _process(delta: float) -> void:
-	if _socket == null:
-		return
-	_time += delta
-	_socket.poll()
-	var state := _socket.get_ready_state()
-	if state == WebSocketPeer.STATE_OPEN and not _greeted:
-		_greeted = true
-		_socket.set_no_delay(true)
-		_socket.send_text(JSON.stringify({ "color": _self.color.to_html(false), "name": _self.name }))
-	while _socket and _socket.get_available_packet_count() > 0:
-		var data := _socket.get_packet()
-		if _socket.was_string_packet():
-			_read_news(JSON.parse_string(data.get_string_from_utf8()))
-		else:
-			_read(data)
-	if _socket == null: # it is over
-		return
-	if state == WebSocketPeer.STATE_OPEN:
-		if people > 0 and _time >= PAUSE:
-			_time = 0.0
-			_send(POSE, pack(_head.call()))
-	elif state == WebSocketPeer.STATE_CLOSED:
-		if people > 0:
-			_time = 0.0
-			_set_people([])
-		elif _time > AGAIN:
-			_connect()
-	elif _time > PATIENCE:
-		_connect()
+	_keep_up(delta)
+	_last_pose += delta
+	if people > 0 and _head.is_valid() and _last_pose >= PAUSE:
+		_last_pose = 0.0
+		_tell(PackedByteArray([POSE]) + pack(_head.call()))
 
 
-func _send(kind: int, data: PackedByteArray) -> void:
-	if people > 0 and _socket.get_ready_state() == WebSocketPeer.STATE_OPEN:
-		_socket.send(PackedByteArray([kind]) + data)
+## Cares for the connection.
+func _keep_up(_delta: float) -> void:
+	pass
 
 
-func _read_news(news: Variant) -> void:
-	if not news is Dictionary:
-		return
-	if news.has("error"):
-		_socket.close()
-		_socket = null
-		_set_people([])
-		over.emit(str(news.error))
-		return
-	_me = int(news.get("you", _me))
-	if news.get("people") is Array:
-		_set_people(news.people)
-	if not _met and _me > 0:
-		_met = true
-		entered.emit(_me)
+## To all others.
+func _tell(_message: PackedByteArray) -> void:
+	pass
+
+
+## The invitation for another process of the app, which takes the place over. Empty if that is not possible.
+func hand_over() -> Dictionary:
+	return {}
+
+
+## The person leaves for good.
+func leave() -> void:
+	queue_free()
+
+
+func _end(why: String) -> void:
+	_set_people([])
+	over.emit(why)
 
 
 func _set_people(list: Array) -> void:
@@ -152,19 +121,21 @@ func _set_people(list: Array) -> void:
 			_eggs[id].queue_free()
 			_eggs.erase(id)
 	changed.emit()
+	if not _met and here.size() < people:
+		_met = true
+		entered.emit(people)
 
 
-## The number of the sender comes first.
-func _read(data: PackedByteArray) -> void:
-	var egg: Egg = _eggs.get(data[0])
-	if egg == null or data.size() < 2:
+func _hear(from: int, message: PackedByteArray) -> void:
+	var egg: Egg = _eggs.get(from)
+	if egg == null or message.is_empty():
 		return
-	var content := data.slice(2)
-	if data[1] == POSE:
+	var content := message.slice(1)
+	if message[0] == POSE:
 		var head: Variant = unpack(content)
 		if head != null:
 			egg.move_to(head)
-	elif data[1] == SPEECH and content.size() == Voice.PACKET:
+	elif message[0] == SPEECH and content.size() == Voice.PACKET:
 		egg.say(Voice.unpack(content))
 
 

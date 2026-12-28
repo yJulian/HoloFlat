@@ -1,0 +1,13 @@
+// The meeting point on Cloudflare, see "Meetings over the internet" in README.md. From this folder:
+//
+//   npx wrangler deploy
+//   npx wrangler secret put MEET_PASSWORD
+//   npx wrangler secret put TURN_KEY_ID
+//   npx wrangler secret put TURN_KEY_API_TOKEN
+{
+	"name": "meet",
+	"main": "worker.js",
+	"compatibility_date": "2026-12-01",
+	"durable_objects": { "bindings": [{ "name": "MEETINGS", "class_name": "Meetings" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Meetings"] }]
+}

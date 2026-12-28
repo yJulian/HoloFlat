@@ -202,20 +202,20 @@ func join(code: String) -> Variant:
 ## The scan of a meeting, only loaded if it is not here yet. Returns its path or "".
 func fetch_for(invitation: Dictionary) -> String:
 	error = ""
-	var here := FileAccess.open(_scan_file(invitation.scan), FileAccess.READ)
+	var here := FileAccess.open(scan_file(invitation.scan), FileAccess.READ)
 	if here and here.get_length() == int(invitation.bytes):
-		return _scan_file(invitation.scan)
+		return scan_file(invitation.scan)
 	here = null # a file that is open cannot be replaced
 	return await _fetch(invitation.scan, "/api/meetings/scan", invitation.key)
 
 
-static func _scan_file(id: String) -> String:
+static func scan_file(id: String) -> String:
 	return "user://scans/%s.holo" % id.validate_filename()
 
 
 func _fetch(id: String, path: String, with: Variant = null) -> String:
 	DirAccess.make_dir_recursive_absolute("user://scans")
-	var target := _scan_file(id)
+	var target := scan_file(id)
 	await _send(HTTPClient.METHOD_GET, path, PackedByteArray(), target + ".part", 30.0, "", with)
 	if error != "":
 		return ""

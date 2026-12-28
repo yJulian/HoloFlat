@@ -105,3 +105,35 @@ and passes it on to all others without looking into it. Whoever sends nothing fo
 | --- | --- |
 | 1 | Head in the coordinates of the scan: position 3 x f32, rotation 4 x i16 (divided by 32767), 20 times per second |
 | 2 | 40 ms of speech: 640 samples, 16,000 per second, 8 bits each with mu-law (sign in the highest bit, then the amount, not inverted) |
+
+### Meetings over the internet
+
+The meeting point is `cloudflare/worker.js` or `crates/holo-meet`, at `wss://<server>/meet`. Every message is JSON. The first one
+of the headset says what it wants, within 15 seconds:
+
+| First message | Meaning |
+| --- | --- |
+| `{"do":"open","password":"...","name":"Ada","color":"5b8def"}` | A new meeting |
+| `{"do":"join","code":"123456789","name":"Bo","color":"7bd86b"}` | Knock. The answer is `{"waiting":true}` |
+| `{"do":"back","code":"...","token":"...","fresh":true}` | Take the own place again after a gap. `fresh`: the app started again and has no connections any more |
+
+Whoever is in gets `{"you":2,"code":"...","token":"...","ice":[...],"people":[...]}`. `ice` holds the servers for WebRTC, with a
+password for TURN that is good for 12 hours. Whoever is not gets `{"error":"...","why":"..."}` (`password`, `code`, `later`, `no`, `over`
+or `version`) and hangs up. Afterwards:
+
+- To the headsets: `{"people":[{"id":1,"name":"Ada","color":"5b8def","session":1}]}` whenever that changes,
+  `{"knock":{"id":3,"name":"Cy","color":"..."}}`, `{"answered":3}` once that is settled, `{"from":2,"signal":...}`
+- From the headsets: `{"do":"answer","to":3,"welcome":true}`, `{"do":"signal","to":2,"data":...}`, `{"do":"leave"}` and at least every
+  25 seconds anything, for example `{"do":"alive"}`
+
+A place is kept for 30 seconds without the others noticing. After that it can still be taken again until the meeting is over,
+30 minutes after the last person left. 8 people, 32 kilobytes and 60 messages per second at most; 10 wrong tries per minute from
+one address.
+
+Whoever comes calls all others. `data` is `{"try":<number>,"type":"offer","sdp":"..."}`, the same with `answer`, or
+`{"try":<number>,"mid":"0","index":0,"candidate":"..."}`; `try` tells apart several attempts. Between two headsets there are two data
+channels, made on both sides (`negotiated`):
+
+- 1, `live`: not ordered, nothing is sent again. The messages of the table above, without the number of the sender
+- 2, `sure`: the scan. `{"ask":"scan"}` is answered with `{"scan":{"id":"...","title":"...","bytes":4001805,"sha":"<SHA-256>"}}` by those
+  who have it, `{"ask":"file"}` with the file in binary pieces

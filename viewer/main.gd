@@ -15,6 +15,8 @@ const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
+const PC_CODE := 6 # digits of a meeting over the PC
+const DIRECT_CODE := 9 # and over the internet
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
 var teleport := Teleport.new()
@@ -46,6 +48,7 @@ var passthrough := false
 var meeting: Meeting # with others in the scan that is open
 var _path := "" # of that scan
 var _meeting_page := -1 # the menu that shows who is there
+var _door_page := -1 # the one that asks whether somebody may come in
 var _loading: Thread
 var _boundary: Object
 var _boundary_retry := 0.0
@@ -400,7 +403,8 @@ func scan_menu() -> void:
 
 
 func meet_page() -> void:
-	ui.show_meet(Meeting.me(), Meeting.COLORS, func(c: Color) -> void: Meeting.set_me("color", c), name_page, join_page)
+	var others := [["Meeting server", server_page.bind(meet_page, meet_page)]] if DirectMeeting.is_possible() else []
+	ui.show_meet(Meeting.me(), Meeting.COLORS, func(c: Color) -> void: Meeting.set_me("color", c), name_page, join_page, others)
 
 
 func name_page() -> void:
@@ -410,14 +414,67 @@ func name_page() -> void:
 
 
 func join_page() -> void:
-	ui.show_keypad("Join a meeting", "Enter the code. It is shown to whoever opened the meeting, and in the HoloFlat window on the PC.", "", 6, false, "Join",
-			func(t: String) -> bool: return t.length() == 6, _join, meet_page)
+	var direct := DirectMeeting.is_possible()
+	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", DIRECT_CODE if direct else PC_CODE, false, "Join",
+			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == DIRECT_CODE, _join, meet_page)
 
 
-## Whoever has the code needs no pairing.
+## The length of the code tells which way it is. Whoever has one needs no pairing.
 func _join(code: String) -> void:
-	with_pc(_join_now.bind(code), Callable(), false)
+	if code.length() == DIRECT_CODE:
+		_knock(code)
+	else:
+		with_pc(_join_now.bind(code), Callable(), false)
 
+
+## Over the internet. The scan is fetched here, and the room then takes the place in the meeting over.
+func _knock(code: String) -> void:
+	if Meeting.setting("server", "") == "":
+		server_page(_knock.bind(code), join_page)
+		return
+	var page := ui.show_progress("Join a meeting", "Connecting to the meeting server", [["Cancel", meet_page]])
+	var way := DirectMeeting.new()
+	var end := { "path": "", "why": "" }
+	var show := func(text: String, fraction: float) -> void:
+		if page == ui.page:
+			ui.set_progress(text, fraction)
+	way.waiting.connect(show.bind("Waiting for somebody to let you in", -1.0))
+	way.progress.connect(show)
+	way.fetched.connect(func(path: String) -> void: end.path = path)
+	way.over.connect(func(why: String) -> void: end.why = why)
+	add_child(way)
+	way.knock(Meeting.setting("server", ""), code, Meeting.me())
+	while page == ui.page and end.path == "" and end.why == "":
+		await get_tree().process_frame
+	if page != ui.page:
+		way.leave()
+	elif end.why != "":
+		way.queue_free()
+		ui.show_message("Not joined", end.why, [["Enter again", join_page],
+				["Meeting server", server_page.bind(_knock.bind(code), join_page)]], meet_page, "people")
+	else:
+		var invitation := way.hand_over()
+		way.queue_free()
+		_meet(end.path, invitation)
+
+
+## Where people find each other over the internet. Everybody types it in once.
+func server_page(then: Callable, back: Callable) -> void:
+	ui.show_letters("Meeting server", "The address that all of you use, for example meet.example.org.", Meeting.setting("server", ""), 50, "Next",
+			func(t: String) -> void:
+				if t == "":
+					return
+				if t != Meeting.setting("server", ""):
+					Meeting.set_me("password", null)
+				Meeting.set_me("server", t)
+				then.call(), back, true)
+
+
+func password_page(then: Callable, back: Callable) -> void:
+	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % Meeting.setting("server", ""), "", 40, "Next",
+			func(t: String) -> void:
+				Meeting.set_me("password", t)
+				then.call(), back, true)
 
 func _join_now(code: String) -> void:
 	var page := ui.show_progress("Join a meeting", "Looking for the meeting")
@@ -461,8 +518,26 @@ func _meet(path: String, invitation: Dictionary) -> void:
 		_enter(invitation)
 
 
-## In the scan that is open. The PC must have it, because the others get it from there.
 func _open_meeting() -> void:
+	if not DirectMeeting.is_possible():
+		_open_over_pc()
+		return
+	ui.show_message("Meet here", "Over the internet, the headsets connect directly and yours sends the scan.\nIn the same network, all of that can go over your PC.", [
+			["Over the internet", _open_direct], ["Over the PC", _open_over_pc]], scan_menu, "people")
+
+
+func _open_direct() -> void:
+	if Meeting.setting("server", "") == "":
+		server_page(_open_direct, _open_meeting)
+	elif Meeting.setting("password", null) == null:
+		password_page(_open_direct, _open_meeting)
+	else:
+		_enter({ "server": Meeting.setting("server", "") })
+		scan_menu()
+
+
+## The PC must have the scan, because the others get it from there.
+func _open_over_pc() -> void:
 	with_pc(func() -> void:
 		var page := ui.show_progress("Meet here", "Opening the meeting")
 		var invitation: Variant = await link.call_json(HTTPClient.METHOD_POST, "/api/meetings", { "scan": _path.get_file().get_basename() })
@@ -475,29 +550,69 @@ func _open_meeting() -> void:
 			notice("This scan is not on the PC, so the others cannot get it." if link.status == 404 else link.error))
 
 
+## `invitation` comes from the PC, or from DirectMeeting.hand_over(), or has only the server for a new meeting.
 func _enter(invitation: Dictionary) -> void:
 	leave_meeting()
-	meeting = Meeting.new()
+	var direct := invitation.has("server")
+	var head := func() -> Transform3D: return camera.global_transform
+	meeting = DirectMeeting.new() if direct else PcMeeting.new()
 	add_child(meeting)
 	meeting.visible = not passthrough
 	meeting.entered.connect(_stand_apart)
 	meeting.changed.connect(func() -> void:
 		if ui and ui.is_open() and ui.page == _meeting_page:
 			_show_meeting())
-	meeting.over.connect(func(why: String) -> void:
-		leave_meeting()
-		if ui:
-			notice(why)
+	meeting.over.connect(_on_meeting_over)
+	if not direct:
+		invitation.url = link.url
+		(meeting as PcMeeting).join(invitation, Meeting.me(), head)
+	else:
+		var way := meeting as DirectMeeting
+		way.knocks_changed.connect(_look_at_door)
+		if invitation.has("token"):
+			way.back(invitation, Meeting.me(), head, _path)
 		else:
-			desktop.ui.tell(why))
-	invitation.url = link.url
-	meeting.join(invitation, Meeting.me(), func() -> Transform3D: return camera.global_transform)
+			way.open(invitation.server, str(Meeting.setting("password", "")), Meeting.me(), head, _path)
 	_ask_for_microphone(meeting)
 
 
+func _on_meeting_over(why: String) -> void:
+	var never_open := meeting is DirectMeeting and meeting.code == ""
+	leave_meeting()
+	if ui == null:
+		desktop.ui.tell(why)
+	elif never_open:
+		set_passthrough(true)
+		ui.show_message("No meeting", why, [["Try again", _open_direct], ["Change the server", func() -> void:
+			Meeting.set_me("password", null)
+			server_page(_open_direct, scan_menu)]], scan_menu, "people")
+		ui.open(camera.global_transform)
+	else:
+		notice(why)
+
+
+## Somebody wants to come in. The scan stays visible meanwhile.
+func _look_at_door() -> void:
+	var way := meeting as DirectMeeting
+	if way.knocking.is_empty():
+		if ui and ui.is_open() and ui.page == _door_page:
+			if passthrough:
+				_show_meeting() # its menu was open before
+			else:
+				ui.close()
+		return
+	var guest := way.knocking[0]
+	if ui == null:
+		desktop.ui.tell("%s wants to come in" % guest.name, 60.0, false, "Let in", way.answer.bind(guest, true))
+		return
+	_door_page = ui.show_message("%s is at the door" % guest.name, "Whoever comes in sees this scan and gets a copy of it.", [
+			["Let in", way.answer.bind(guest, true)], ["Turn away", way.answer.bind(guest, false)]], Callable(), "people")
+	ui.select("")
+	ui.open(camera.global_transform)
+
 func leave_meeting() -> void:
 	if meeting:
-		meeting.queue_free()
+		meeting.leave()
 		meeting = null
 
 
@@ -529,9 +644,15 @@ func _stand_apart(place: int) -> void:
 
 ## Takes the place of the menu of the scan. It also comes again when somebody arrives or leaves.
 func _show_meeting() -> void:
-	var who := "Connecting to the PC"
+	var direct := meeting as DirectMeeting
+	if direct and not direct.knocking.is_empty():
+		_look_at_door()
+		return
+	var who := "Connecting to the meeting server" if direct else "Connecting to the PC"
 	if meeting.people > 0:
 		who = "You are alone so far" if meeting.people == 1 else "With %s" % ", ".join(meeting.names())
+		if direct and not direct.missing().is_empty():
+			who += ".\nStill connecting to %s" % ", ".join(direct.missing())
 	var voice := meeting.voice
 	var sound := "The others cannot hear you, because the app may not use the microphone."
 	if voice.can_hear():
@@ -544,10 +665,10 @@ func _show_meeting() -> void:
 	buttons.push_back(["Leave the meeting", func() -> void:
 		leave_meeting()
 		scan_menu()])
-	_meeting_page = ui.show_message("Code  %s %s" % [meeting.code.left(3), meeting.code.right(3)], who + ".\n" + sound, buttons, resume_scan, "people")
+	var title := "Code  " + Meeting.readable(meeting.code) if meeting.code != "" else "Meet here"
+	_meeting_page = ui.show_message(title, who + ".\n" + sound, buttons, resume_scan, "people")
 	ui.select("")
 	ui.open(camera.global_transform)
-
 
 # --- lists
 

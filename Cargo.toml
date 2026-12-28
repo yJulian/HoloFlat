@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/holo-format", "crates/holo-pc"]
+members = ["crates/holo-format", "crates/holo-meet", "crates/holo-pc"]
 
 [workspace.package]
 version = "0.1.0"

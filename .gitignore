@@ -5,6 +5,8 @@
 /demo
 *.holo
 /tools
+/fixer
+__pycache__/
 /viewer/build
 /quest-plugin/.gradle
 /quest-plugin/build

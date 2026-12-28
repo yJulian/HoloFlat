@@ -52,6 +52,7 @@ func _run() -> void:
 	await flying()
 	await measuring()
 	await settings_page()
+	await repairing()
 	await tap(KEY_TAB)
 	await wait(0.5)
 	check(not desktop.ui._bars.visible, "Tab hides the controls")
@@ -309,6 +310,87 @@ func settings_page() -> void:
 	check(get_window().mode != Window.MODE_FULLSCREEN, "and back")
 	desktop.settings.save()
 	check(Settings.new(desktop.settings._file).of("recent") == [desktop._path], "the settings are kept")
+
+
+func repairing() -> void:
+	var line: Array = desktop.ui._switches["fixer"] # switch, row, hint
+	var fake := preload("res://tests/fake_fixer.gd").new()
+	desktop.fixer.changed.disconnect(desktop._show_fixer)
+	desktop.fixer.queue_free()
+	desktop.fixer = fake
+	desktop.repair.fixer = fake
+	fake.changed.connect(desktop._show_fixer)
+	desktop.add_child(fake)
+	fake.cards = ""
+	fake.check()
+	await until(func() -> bool: return fake.state != Fixer.CHECKING)
+	desktop._do("settings")
+	check(line[0].disabled and line[1].modulate.a < 0.6, "Fixer is grey without NVIDIA: " + line[2].text)
+	await shot("fixer_impossible")
+	if not OS.has_feature("windows"):
+		desktop._do("settings")
+		return
+	fake.cards = "NVIDIA GeForce RTX 5070 Ti, 16303\n"
+	fake.there = false
+	fake.check()
+	await until(func() -> bool: return fake.state == Fixer.MISSING)
+	desktop.settings.put("fixer", true)
+	check(not desktop.settings.of("fixer") and desktop.ui._message.visible and fake.state == Fixer.MISSING, "Fixer is not loaded without a question")
+	await shot("fixer_question")
+	desktop.ui.close_message()
+	fake.there = true
+	fake.check()
+	await until(func() -> bool: return fake.state == Fixer.OFF)
+	desktop._do("settings")
+	await wait(0.6)
+	desktop.ui.layer.visible = false
+	var before := await screen()
+	desktop.settings.put("fixer", true)
+	await until(func() -> bool: return desktop.repair.is_done(desktop._view()) and desktop.repair._cover.visible)
+	check(desktop.repair._cover.visible, "Fixer repairs while the camera stands still")
+	var after := await screen()
+	var d := difference(before, after)
+	check(d[0] > 0.002 and d[1] < 0.004, "the repair is visible (%.4f), the brightness stays (%.4f)" % d)
+	after.save_png(folder.path_join("fixer_repaired.png"))
+	await key(KEY_W, true)
+	await frames(4)
+	check(not desktop.repair._cover.visible, "moving takes it away at once")
+	await key(KEY_W, false)
+	await until(func() -> bool: return not controls.is_moving() and desktop.repair.is_done(desktop._view()) and desktop.repair._cover.visible)
+	check(desktop.repair._cover.visible, "and it comes back at the new place")
+	desktop.settings.put("fixer", false)
+	await frames(3)
+	check(not desktop.repair._cover.visible and fake.state == Fixer.OFF, "switched off")
+	desktop.settings.put("fixer", true)
+	await until(func() -> bool: return desktop.repair.is_done(desktop._view()) and desktop.repair._cover.visible)
+	check(desktop.repair._cover.visible, "and on again without moving")
+	fake.works = false
+	controls._eye += Vector3(0.1, 0, 0)
+	await until(func() -> bool: return fake.state == Fixer.BROKEN and not desktop.settings.of("fixer"))
+	check(not desktop.settings.of("fixer") and not desktop.repair._cover.visible, "it switches itself off when Fixer breaks down")
+	desktop.ui.layer.visible = true
+
+
+func screen() -> Image:
+	var rests := OS.low_processor_usage_mode
+	OS.low_processor_usage_mode = false
+	await RenderingServer.frame_post_draw
+	OS.low_processor_usage_mode = rests
+	return get_viewport().get_texture().get_image()
+
+
+## How much single pixels differ on average, and how much the whole picture does.
+static func difference(a: Image, b: Image) -> Array:
+	var each := 0.0
+	var all := 0.0
+	var n := 0
+	for y in range(0, a.get_height(), 5):
+		for x in range(0, a.get_width(), 5):
+			var v := b.get_pixel(x, y).get_luminance() - a.get_pixel(x, y).get_luminance()
+			each += absf(v)
+			all += v
+			n += 1
+	return [each / n, absf(all / n)]
 
 
 ## The same scan as an object without a floor plan, as after an import.

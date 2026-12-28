@@ -19,7 +19,8 @@ const SETTINGS := {
 		["fov", "Field of view", ""],
 		["sharpness", "Resolution", "Lower is quicker, higher is finer"],
 		["splats", "Detail", "How many splats are loaded at most"],
-		["brightness", "Brightness", ""]],
+		["brightness", "Brightness", ""],
+		["fixer", "Repair with NVIDIA Fixer", ""]],
 	"Performance": [
 		["vsync", "V-Sync", "No torn pictures. Off, the mouse reacts a little sooner"],
 		["max_fps", "Frame limit", "Fewer frames keep the PC cool and quiet"],
@@ -91,11 +92,13 @@ var _start_back: Button
 var _grids: Array[GridContainer] = []
 var _settings := PanelContainer.new()
 var _refresh := {} # setting -> Callable
+var _switches := {} # setting -> [switch, its row, hint]
 var _help := ColorRect.new()
 var _loading_page := ColorRect.new()
 var _loading_text: Label
 var _loading_bar := ProgressBar.new()
 var _message := PanelContainer.new()
+var _message_place := CenterContainer.new()
 var _message_row: HBoxContainer
 var _message_tween: Tween
 var _cross := Panel.new()
@@ -586,12 +589,15 @@ func _build_settings() -> void:
 func _setting(name_: String, title: String, hint: String) -> Control:
 	var words := _column(0, [_line(title, 14, TEXT, 500)])
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if hint != "":
-		words.add_child(label(hint, 12, MUTED, 400))
+	var below := label(hint, 12, MUTED, 400)
+	below.visible = hint != ""
+	words.add_child(below)
 	if settings.of(name_) is bool:
 		var b := _switch(settings.of(name_), func(on: bool) -> void: settings.put(name_, on))
 		_refresh[name_] = func() -> void: b.set_pressed_no_signal(settings.of(name_)); b.queue_redraw()
-		return _row(12, [words, b])
+		var row := _row(12, [words, b])
+		_switches[name_] = [b, row, below]
+		return row
 	var value := _line_whole(words_for(name_, settings.of(name_)), 13, Color(TEXT, 0.85), 550)
 	value.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	var all: Array = Settings.CHOICES.get(name_, [])
@@ -612,6 +618,15 @@ func _setting(name_: String, title: String, hint: String) -> Control:
 	return _column(3, [_row(12, [words, value]), s])
 
 
+## Greys out a switch that this PC cannot offer. `hint` tells why, or how it is going.
+func limit(name_: String, possible: bool, hint: String) -> void:
+	var s: Array = _switches[name_]
+	s[0].disabled = not possible
+	s[1].modulate.a = 1.0 if possible else 0.45
+	s[2].text = hint
+	s[2].visible = hint != ""
+
+
 static func words_for(name_: String, value: Variant) -> String:
 	match name_:
 		"fov": return "%d°" % roundi(value)
@@ -630,7 +645,8 @@ static func thousands(n: int) -> String:
 func toggle_settings() -> void:
 	_settings.visible = not _settings.visible
 	_tools.visible = not _settings.visible
-	_bars.offset_right = -SETTINGS_WIDTH if _settings.visible else 0 # the bars move aside
+	_bars.offset_right = -SETTINGS_WIDTH if _settings.visible else 0 # everything else moves aside
+	_message_place.offset_right = _bars.offset_right
 	_idle = 0.0
 
 
@@ -695,12 +711,11 @@ func _build_message() -> void:
 	_message.add_child(_message_row)
 	_message.visible = false
 	_message.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var place := CenterContainer.new()
-	place.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	place.offset_top = 82
-	place.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	place.add_child(_message)
-	_root.add_child(place)
+	_message_place.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_message_place.offset_top = 82
+	_message_place.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_message_place.add_child(_message)
+	_root.add_child(_message_place)
 
 
 ## A short text at the top. `button` is a text and `action` what it does.

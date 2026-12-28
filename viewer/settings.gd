@@ -12,6 +12,7 @@ const DEFAULTS := {
 	"fluent": true, # fewer pixels while moving, if the graphics card is slow
 	"splats": 1_000_000, # 0: all
 	"brightness": 1.0,
+	"fixer": false, # repair the picture with NVIDIA Fixer, see fixer.gd
 	"vsync": true,
 	"max_fps": 0, # 0: no limit
 	"draw_when_needed": true,

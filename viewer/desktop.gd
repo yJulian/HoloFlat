@@ -11,11 +11,14 @@ const RECENT := 12
 const BACKGROUND_FPS := 10
 const FLUENT_FPS := 60.0 # more is nice, but not worth a coarser picture
 const COARSEST := 0.45
+const REPAIR_LIMIT := 5000 # milliseconds a saved picture waits for Fixer
 
 var settings: Settings
 var ui: DesktopUi
 var controls := DesktopControls.new()
 var tape := Tape.new()
+var fixer := Fixer.new()
+var repair := Repair.new()
 var pictures := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES).path_join("HoloFlat") # where save_picture() puts them
 
 var _camera: Camera3D
@@ -57,6 +60,10 @@ func setup(camera: Camera3D, teleport: Teleport, scans: String, settings_file: S
 	tape.camera = camera
 	below.add_child(tape)
 	add_child(below)
+	add_child(fixer)
+	repair.fixer = fixer
+	repair.camera = camera
+	add_child(repair)
 
 	ui.pressed.connect(_do)
 	ui.scan_chosen.connect(func(path: String) -> void: open_wanted.emit(path, false))
@@ -67,6 +74,7 @@ func setup(camera: Camera3D, teleport: Teleport, scans: String, settings_file: S
 	controls.picked.connect(tape.add)
 	controls.speed_changed.connect(func() -> void: ui.tell("Speed %.1f m/s" % settings.of("speed"), 1.2))
 	settings.changed.connect(_apply)
+	fixer.changed.connect(_show_fixer)
 	var w := get_window()
 	w.files_dropped.connect(_dropped)
 	w.dpi_changed.connect(_apply.bind("ui_size"))
@@ -74,6 +82,8 @@ func setup(camera: Camera3D, teleport: Teleport, scans: String, settings_file: S
 	for name_: String in Settings.DEFAULTS:
 		if name_ != "splats":
 			_apply(name_)
+	_show_fixer()
+	fixer.check()
 	show_start()
 
 
@@ -306,6 +316,61 @@ func _dropped(files: PackedStringArray) -> void:
 	ui.tell("Only files that end in .holo can be opened here", 5.0, true)
 
 
+# --- NVIDIA Fixer
+
+
+## Nothing is loaded without a question, it is too much for that.
+func _switch_fixer() -> void:
+	if not settings.of("fixer"):
+		fixer.stop()
+	elif fixer.state in [Fixer.MISSING, Fixer.BROKEN] and not fixer.installed():
+		settings.put("fixer", false)
+		ui.tell("NVIDIA Fixer has to be loaded first: about 8 GB, from NVIDIA and PyTorch", 20.0, false, "Load", _load_fixer)
+	else:
+		fixer.start()
+
+
+func _load_fixer() -> void:
+	ui.close_message()
+	fixer.install()
+	settings.put("fixer", true)
+
+
+func _show_fixer() -> void:
+	var on: bool = settings.of("fixer")
+	match fixer.state:
+		Fixer.CHECKING: ui.limit("fixer", false, "Looking for an NVIDIA graphics card")
+		Fixer.IMPOSSIBLE: ui.limit("fixer", false, fixer.text)
+		Fixer.LOADING: ui.limit("fixer", true, fixer.text + (", %d%%" % roundi(fixer.share * 100.0) if fixer.share >= 0.0 else ""))
+		Fixer.STARTING: ui.limit("fixer", true, "Starting, this takes a moment")
+		Fixer.BROKEN: ui.limit("fixer", true, fixer.text)
+		Fixer.READY: ui.limit("fixer", true, "Works while the camera stands still, on the %s" % fixer.text)
+		_: ui.limit("fixer", true, "Fewer streaks, sharper edges while the camera stands still")
+	if not on:
+		return
+	match fixer.state: # after the start of the viewer, or when the loading has ended
+		Fixer.OFF: fixer.start()
+		Fixer.MISSING, Fixer.IMPOSSIBLE: settings.put.call_deferred("fixer", false)
+		Fixer.BROKEN:
+			ui.tell("NVIDIA Fixer does not work: %s" % fixer.text, 12.0, true)
+			settings.put.call_deferred("fixer", false)
+
+
+## Everything the picture of the scan depends on.
+func _view() -> Array:
+	return [_camera.global_transform, _camera.fov, get_window().size, settings.of("brightness"), controls.hidden_above(),
+			_cloud.get_instance_id() if is_instance_valid(_cloud) else 0]
+
+
+## Whether the picture is as good as it gets.
+func is_repaired() -> bool:
+	return not settings.of("fixer") or fixer.state == Fixer.READY and repair.is_done(_view())
+
+
+func _repair(delta: float) -> void:
+	var wanted: bool = settings.of("fixer") and fixer.state == Fixer.READY and _file and not _loading and not ui.is_start_open()
+	repair.update(delta, _view(), wanted, _stands > 0.25 and not _saving and is_instance_valid(_cloud) and _cloud.is_sorted())
+
 # --- pictures
 
 
@@ -313,6 +378,12 @@ func _dropped(files: PackedStringArray) -> void:
 func save_picture() -> void:
 	if _file == null or _saving:
 		return
+	var seen := _view()
+	if settings.of("fixer") and not repair.is_done(seen):
+		ui.tell("Repairing the picture", 8.0)
+		var until := Time.get_ticks_msec() + REPAIR_LIMIT
+		while not repair.is_done(seen) and _view() == seen and Time.get_ticks_msec() < until:
+			await get_tree().process_frame
 	var stamp := Time.get_datetime_string_from_system(false, true).replace(":", "-")
 	var path := pictures.path_join("%s %s.png" % [str(_file.manifest.title).validate_filename(), stamp])
 	var view := get_viewport()
@@ -369,6 +440,7 @@ func _apply(name_: String) -> void:
 		"fov": controls.apply_fov()
 		"sharpness", "fluent": _share = 1.0
 		"splats": _reload_in = 0.5
+		"fixer": _switch_fixer()
 		"brightness":
 			if _cloud:
 				(_cloud.material_override as ShaderMaterial).set_shader_parameter("gain", settings.of("brightness"))
@@ -456,6 +528,7 @@ func _notification(what: int) -> void:
 func _process(delta: float) -> void:
 	_rest(delta)
 	_keep_fluent(delta)
+	_repair(delta)
 	tape.update(controls.target)
 	if _cloud:
 		_cut_ceiling()

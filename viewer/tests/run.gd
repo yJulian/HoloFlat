@@ -20,6 +20,7 @@ func _run() -> void:
 	await depth_conversion()
 	dropped_files()
 	desktop_settings()
+	await nvidia_fixer()
 	line_of_sight()
 	places_to_go()
 	photo_choice()
@@ -109,6 +110,62 @@ func desktop_settings() -> void:
 	FileAccess.open(FILE, FileAccess.WRITE).store_string("[viewer]\nfov=\"wide\"\nmax_fps=61\nspeed=2\nnonsense=1\n")
 	var odd := Settings.new(FILE)
 	check(odd.of("fov") == 65.0 and odd.of("max_fps") == 0 and odd.of("speed") == 2.0, "settings: a strange file does no harm")
+
+
+func nvidia_fixer() -> void:
+	if OS.has_feature("windows"):
+		check(Fixer.judge("NVIDIA GeForce RTX 5070 Ti, 16303\n") == "", "Fixer: a card with 16 GB is enough")
+		check(Fixer.judge("NVIDIA GeForce GTX 1050, 4096\nNVIDIA GeForce RTX 2060, 6144\n") == "", "Fixer: the larger of two cards counts")
+		check(Fixer.judge("NVIDIA GeForce GTX 1050, 4096\n").contains("4 GB"), "Fixer: a card with 4 GB is not")
+		for odd: String in ["", "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n", "Tesla, [N/A]\n"]:
+			check(Fixer.judge(odd) == "Needs an NVIDIA graphics card", "Fixer: no card in \"%s\"" % odd.strip_edges().left(20))
+	var f := preload("res://tests/fake_fixer.gd").new()
+	root.add_child(f)
+	var reaches := func(state: int) -> bool:
+		var until := Time.get_ticks_msec() + 3000
+		while f.state != state and Time.get_ticks_msec() < until:
+			await process_frame
+		return f.state == state
+	f.check()
+	if not OS.has_feature("windows"): # says so and does nothing
+		check(await reaches.call(Fixer.IMPOSSIBLE), "Fixer: only for Windows")
+		f.free()
+		return
+	check(await reaches.call(Fixer.OFF), "Fixer: installed, but not started by itself")
+	f.start()
+	check(await reaches.call(Fixer.READY) and f.text == "Fake", "Fixer: started")
+	var picture := Image.create_empty(32, 16, false, Image.FORMAT_RGBA8)
+	picture.fill(Color8(200, 100, 0))
+	for i in 3:
+		var fixed: Image = await f.fix(picture)
+		check(fixed != null and fixed.get_size() == Vector2i(32, 16) and fixed.get_pixel(31, 15) == Color8(55, 155, 255), "Fixer: picture %d came back" % (i + 1))
+	f.works = false
+	check(await f.fix(picture) == null and await reaches.call(Fixer.BROKEN), "Fixer: an end in the middle of a picture blocks nothing")
+	f.start()
+	await process_frame
+	check(await reaches.call(Fixer.BROKEN) and f.text == "No memory", "Fixer: tells what went wrong")
+	f.works = true
+	f.start()
+	check(await reaches.call(Fixer.READY), "Fixer: a second try")
+	f.stop()
+	check(f.state == Fixer.OFF and f._thread == null, "Fixer: switched off")
+	f.cards = ""
+	f.check()
+	check(await reaches.call(Fixer.IMPOSSIBLE), "Fixer: without NVIDIA")
+	f.there = false
+	f.cards = "NVIDIA GeForce RTX 5070 Ti, 16303\n"
+	f.check()
+	check(await reaches.call(Fixer.MISSING), "Fixer: has to be loaded first")
+	f.start()
+	check(f.state == Fixer.MISSING, "Fixer: does not start before")
+	f.free()
+	var before := Image.create_empty(128, 64, false, Image.FORMAT_RGB8)
+	before.fill(Color8(100, 100, 100))
+	var after := before.duplicate() as Image
+	after.fill_rect(Rect2i(64, 0, 64, 64), Color8(151, 100, 49))
+	var tone := Repair.tone(before, after)
+	check(tone.get_size() == Vector2i(2, 1) and tone.get_pixel(0, 0).r < 0.01 and absf(tone.get_pixel(1, 0).r - 0.2) < 0.01 \
+			and absf(tone.get_pixel(1, 0).b + 0.2) < 0.01, "Fixer: tones are compared square by square")
 
 
 ## A wall of flat splats 2 m ahead, a faint veil before it and a ceiling.

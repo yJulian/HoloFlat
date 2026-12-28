@@ -19,6 +19,7 @@ const FOLLOW_SPEED := 4.0
 const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "pc": "Computer" }
 const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "pc": "pc" }
 const COLUMNS := 3
+const PULL := 28.0 # pixels until a pinch pulls the page instead of clicking
 
 ## Counts pages, so a slow answer can tell that the person has moved on.
 var page := 0
@@ -36,6 +37,8 @@ var _grabbed := false
 var _grab := Transform3D.IDENTITY
 var _following := false
 var _pressed := false
+var _pinch := Vector2.INF # where a bare hand began to pinch
+var _pulling := false
 var _place := Vector2(DISTANCE, -0.12) # distance and height relative to the head, changed by moving it
 
 var _rail := PanelContainer.new()
@@ -556,6 +559,7 @@ func close() -> void:
 	_grabbed = false
 	_following = false
 	_pressed = false
+	_pinch = Vector2.INF
 	_dot.visible = false
 	_ray.visible = false
 
@@ -633,7 +637,13 @@ func update(hands: Array[XRController3D], head: Transform3D, delta: float) -> vo
 		var up := Vector3.UP if absf(dir.y) < 0.99 else Vector3.RIGHT
 		_ray.global_transform = Transform3D(Basis.looking_at(dir, up).scaled_local(Vector3(1, 1, from.distance_to(to))), (from + to) / 2.0)
 		_dot.global_position = to
+	var before := _pointer
 	move_pointer(_to_pixels(hit) if hit != null else Vector2(-10, -10))
+	if _pinch != Vector2.INF and hit != null:
+		if _pulling:
+			_scroll_by(_hovered, before.y - _pointer.y)
+			return # what was grabbed stays grabbed
+		_pulling = absf(_pointer.y - _pinch.y) > PULL
 	var now := _view.gui_get_hovered_control()
 	if now != _hovered:
 		_hovered = now
@@ -673,7 +683,9 @@ func move_pointer(at: Vector2) -> void:
 	_view.push_input(e, true)
 
 
-func press(hand: XRController3D, down: bool) -> void:
+## A bare hand shakes while it pinches, and it has no stick. So it clicks when it lets go, where it began, or pulls the
+## page along.
+func press(hand: XRController3D, down: bool, bare := false) -> void:
 	if down and hand != null and hand != _active:
 		if _hit(hand) == null:
 			return
@@ -682,6 +694,22 @@ func press(hand: XRController3D, down: bool) -> void:
 	elif hand != _active and hand != null:
 		return
 	_pressed = down
+	if bare and down:
+		_pinch = _pointer
+		_pulling = false
+		return
+	if _pinch != Vector2.INF:
+		var at := _pinch
+		_pinch = Vector2.INF
+		if not _pulling:
+			move_pointer(at)
+			_click(true)
+			_click(false)
+		return
+	_click(down)
+
+
+func _click(down: bool) -> void:
 	var e := InputEventMouseButton.new()
 	e.button_index = MOUSE_BUTTON_LEFT
 	e.pressed = down
@@ -701,8 +729,12 @@ func grab(hand: XRController3D, down: bool) -> void:
 
 
 func _scroll(from: Control, amount: float) -> void:
+	_scroll_by(from, amount * 14.0)
+
+
+func _scroll_by(from: Control, pixels: float) -> void:
 	var c: Node = from
 	while c and not c is ScrollContainer:
 		c = c.get_parent()
 	if c:
-		(c as ScrollContainer).scroll_vertical += int(amount * 14.0)
+		(c as ScrollContainer).scroll_vertical += int(pixels)

@@ -304,8 +304,16 @@ The page is the easy part. Whether the photos help is open, so that comes first.
 **Known limits:** the connection is not encrypted, like that of the headset, so only in the own network. Things that were
 moved between scan and photos become blurred.
 
-### 7. Still open
-- [x] Build the app on this PC (see README)
+### 6l. Controllers and hands in the scan (asked for on 2026-12-28)
+- [x] `viewer/hands.gd` shows the controllers with the model of the headset (`XR_FB_render_model`), and bare hands with their
+      fingers (`XR_FB_hand_tracking_mesh`). Menus and recording show the real room, so there it is not needed
+- [x] Bare hands can do everything but turn: pinch to click, to pull a list and to jump, left palm to the face and pinch
+      for the menu. They arrive at the same nodes as the controllers through `XR_EXT_hand_interaction`
+- [x] `viewer/tests/hands.gd` uses the app with trackers that are made up
+- [ ] On the headset: do both models appear and fit, does changing between hands and controllers work, are 0.25 seconds
+      right for the shortest pinch, is the frame rate the same
+
+### 7. Still open- [x] Build the app on this PC (see README)
 - [x] Install it on the headset (2026-12-26, over Wi-Fi)
 - [ ] Go through the list below with a real recording
 - [ ] Lens distortion: only stored so far. If the log shows values other than 0, hand them to COLMAP

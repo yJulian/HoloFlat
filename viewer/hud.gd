@@ -11,6 +11,7 @@ var _ring := Ring.new()
 var _share := QuestUi.label("0%", 34, QuestUi.TEXT, 650)
 var _hint := QuestUi.label("", 29, QuestUi.TEXT, 600)
 var _pc := QuestUi.label("", 21, QuestUi.MUTED)
+var _end := QuestUi.label("", 21, QuestUi.MUTED)
 
 
 func _init() -> void:
@@ -38,7 +39,7 @@ func _init() -> void:
 	_share.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_share.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ring.add_child(_share)
-	var words := QuestUi._column(8, [_hint, _pc, QuestUi.label("Press Y or B to finish", 21, QuestUi.MUTED)])
+	var words := QuestUi._column(8, [_hint, _pc, _end])
 	words.alignment = BoxContainer.ALIGNMENT_CENTER
 	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_child(QuestUi._row(30, [_ring, words]))
@@ -54,7 +55,9 @@ func show_state(photos: int, share: float, hint: String, good: bool, pc: String,
 	_pc.add_theme_color_override("font_color", QuestUi.MUTED if pc_ok else QuestUi.WARN)
 
 
-func follow(head: Transform3D, delta: float) -> void:
+## `bare`: without controllers.
+func follow(head: Transform3D, delta: float, bare := false) -> void:
+	_end.text = "Left palm to your face and pinch to finish" if bare else "Press Y or B to finish"
 	var target := head * Transform3D(Basis.IDENTITY, Vector3(0, -0.32, -1.0))
 	var away := target.origin - head.origin
 	target.basis = Basis.looking_at(away)

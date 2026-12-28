@@ -198,6 +198,16 @@ docker run --rm --device /dev/dri -v "$PWD:/data" ghcr.io/yjulian/holoflat proce
 The app starts as a normal 2D window, so it can stay open beside other apps while the PC computes. The room
 opens by itself for recording and for looking at a scan, and the window comes back afterwards.
 
+In a scan you see your controllers, or your hands with their fingers when you put the controllers down:
+
+| | Controllers | Bare hands |
+| --- | --- | --- |
+| Go somewhere | Push the right stick forward to aim, let go to jump | Pinch and hold to aim, let go to jump |
+| Turn | Right stick to the sides | Turn yourself |
+| Menu, finish a recording | `Y`, `B` or the menu button | Turn the left palm to your face and pinch |
+| Click in the menu | Trigger, `A` or `X` | Pinch |
+| Move through a list | Stick | Pinch and pull |
+
 While recording, dots on the real surfaces show what is missing: red was photographed only once, yellow
 needs a look from another side, and finished parts have no dots any more. Every spot needs photos from
 several places; turning on the spot is not enough. A ring marks the largest part of the room that nobody has looked at
@@ -251,7 +261,7 @@ it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all cor
 
 `cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
 
-`viewer/tests/ui_shots.gd` and `viewer/tests/flow.gd` test the headset menu on the desktop, `viewer/tests/desktop.gd`
+`viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd` and `viewer/tests/hands.gd` test the headset app on the desktop, `viewer/tests/desktop.gd`
 uses the viewer on the PC with mouse and keyboard. The first lines of each file say how to start it.
 
 ## License

@@ -11,6 +11,7 @@ extends Node3D
 const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
+const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
@@ -26,6 +27,8 @@ var hybrid := false # the app can switch between the two
 var switched := [] # instead of switching, on the desktop in tests/flow.gd
 var _away := false # the other side is in front
 var aiming := false
+var pinching: XRController3D # a bare hand that aims
+var _pinch_time := 0.0
 var turned := false
 var shot_path := ""
 var shot_look := Vector2.ZERO
@@ -36,6 +39,7 @@ var live := LiveUpload.new()
 var ui: QuestUi
 var hud: Hud
 var left_hand: XRController3D
+var hands: Hands # only in the headset
 var passthrough := false
 var _loading: Thread
 var _boundary: Object
@@ -112,6 +116,9 @@ func _ready() -> void:
 	if in_vr:
 		hud = Hud.new()
 		add_child(hud)
+		hands = Hands.new(headset)
+		origin.add_child(hands)
+		hands.menu_wanted.connect(_on_menu)
 		recorder.changed.connect(func(photos: int, hint: String, good: bool) -> void:
 			hud.show_state(photos, recorder.coverage.share(), hint, good, live.text(), live.state != LiveUpload.WAITING))
 		set_passthrough(true)
@@ -360,7 +367,10 @@ func main_menu() -> void:
 ## All that stays in the room while a scan is open. Everything else is in the window.
 func scan_menu() -> void:
 	set_passthrough(true)
-	ui.show_message("Scan", "Push the right stick forward to aim and let go to jump there.\nTurn with the stick to the sides.", [
+	var how := "Push the right stick forward to aim and let go to jump there.\nTurn with the stick to the sides."
+	if Hands.is_bare(left_hand) or Hands.is_bare(right_hand):
+		how = "Pinch and hold to aim, let go to jump there.\nFor this menu, turn your left palm to your face and pinch."
+	ui.show_message("Scan", how, [
 		["Back to the scan", resume_scan],
 		["Other scans", switch_to.bind(false, { "do": "scans" })],
 		["Close", switch_to.bind(false)]], resume_scan, "cube")
@@ -601,6 +611,8 @@ func set_passthrough(on: bool) -> void:
 	if not in_vr or on == passthrough:
 		return
 	passthrough = on
+	hands.visible = not on # the real ones can be seen
+	_stop_aiming()
 	_boundary_retry = 0.0
 	if not on and _boundary:
 		_boundary.set_boundary_visible(true) # must come before the blend mode changes
@@ -790,7 +802,7 @@ func _process(delta: float) -> void:
 		_hide_boundary(delta)
 		_vr_controls(delta)
 		if recorder.running and not ui.is_open():
-			hud.follow(camera.global_transform, delta)
+			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:
 		_watch_cable(delta)
 
@@ -800,31 +812,59 @@ func _on_button(button: String, hand: XRController3D) -> void:
 		return
 	match button:
 		"menu_button", "by_button":
-			if recorder.running and ui.is_open():
-				_go_on()
-			elif recorder.running:
-				_finish_recording()
-			elif not ui.is_open():
-				main_menu()
-			elif cloud:
-				resume_scan()
-			else:
-				ui.place(camera.global_transform)
+			_on_menu()
 		"trigger_click", "ax_button":
+			if hands.is_calling(hand):
+				return
 			if ui.is_open():
-				ui.press(hand, true)
+				ui.press(hand, true, Hands.is_bare(hand))
+			elif not passthrough and Hands.is_bare(hand):
+				_stop_aiming()
+				pinching = hand
 		"grip_click":
-			ui.grab(hand, true)
+			if not Hands.is_bare(hand): # a relaxed hand is half a fist
+				ui.grab(hand, true)
+
+
+func _on_menu() -> void:
+	if recorder.running and ui.is_open():
+		_go_on()
+	elif recorder.running:
+		_finish_recording()
+	elif not ui.is_open():
+		main_menu()
+	elif cloud:
+		resume_scan()
+	else:
+		ui.place(camera.global_transform)
 
 
 func _on_release(button: String, hand: XRController3D) -> void:
-	if in_vr and ui.is_open():
-		match button:
-			"trigger_click", "ax_button": ui.press(hand, false)
-			"grip_click": ui.grab(hand, false)
+	if not in_vr:
+		return
+	match button:
+		"trigger_click", "ax_button":
+			if hand == pinching:
+				var t := teleport.aim(hand.global_position, -hand.global_basis.z)
+				var meant := _pinch_time >= SHORTEST_PINCH and hand.get_has_tracking_data() and not hands.is_calling(hand)
+				_stop_aiming()
+				if meant and t.valid:
+					stand_at(t.hit)
+			elif ui.is_open():
+				ui.press(hand, false, Hands.is_bare(hand))
+		"grip_click":
+			if ui.is_open():
+				ui.grab(hand, false)
 
 
-## Stick forward aims, letting go jumps. Stick sideways turns in steps.
+func _stop_aiming() -> void:
+	aiming = false
+	pinching = null
+	_pinch_time = 0.0
+	(arc.mesh as ImmediateMesh).clear_surfaces()
+
+
+## Stick forward aims, letting go jumps. Stick sideways turns in steps. Bare hands aim while they pinch.
 func _vr_controls(delta: float) -> void:
 	if ui.is_open():
 		_watch_cable(delta)
@@ -833,14 +873,20 @@ func _vr_controls(delta: float) -> void:
 	var stick := right_hand.get_vector2("primary")
 	if passthrough:
 		return
+	if pinching:
+		_pinch_time += delta
+		if not pinching.get_has_tracking_data() or hands.is_calling(pinching):
+			_stop_aiming()
+		elif _pinch_time >= SHORTEST_PINCH:
+			draw_arc_line(teleport.aim(pinching.global_position, -pinching.global_basis.z))
+		return
 	if stick.y > 0.7:
 		aiming = true
 	if aiming:
 		var t := teleport.aim(right_hand.global_position, -right_hand.global_basis.z)
 		draw_arc_line(t)
 		if stick.length() < 0.3:
-			aiming = false
-			(arc.mesh as ImmediateMesh).clear_surfaces()
+			_stop_aiming()
 			if t.valid:
 				stand_at(t.hit)
 	elif absf(stick.x) > 0.7 and not turned:

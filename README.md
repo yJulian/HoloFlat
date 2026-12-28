@@ -216,6 +216,26 @@ yet, and an arrow points there while it is out of view. Finishing early or recor
 Photos of a recording appear in 3D, each eye sees the one of its own camera. In the 2D window this needs Horizon OS
 with SDK 207 or later; on older systems "View in 3D" opens the photo in the room.
 
+### Meet in a scan
+
+Several people can be in the same scan, see each other as eggs and talk. An egg leans with the head of its person and
+bends while they speak. Up to 8 people fit into a meeting.
+
+1. Everybody: choose a colour and a name below **Meet**.
+2. One person steps into a scan that is on the PC, opens the menu and chooses **Meet here**. A code appears, also in the
+   HoloFlat window on the PC.
+3. The others choose **Meet**, **Enter the code of a meeting**. The headset loads the scan by itself if it is not there
+   yet. Nobody but the host has to be paired with the PC.
+
+The PC has to run during the meeting, because everything goes through it. All headsets must reach it: in the same Wi-Fi, or
+through a VPN. The connection is not encrypted, so do not open the port to the internet. Whoever has the code gets this
+one scan and nothing else.
+
+**In the same real room, take care:** the eggs are not where the others really stand, so you can bump into each other.
+
+To look from a PC as well, start `HoloFlat-Viewer.exe -- --server http://<PC>:47110 --meet <code>`. It hears the others but
+does not speak.
+
 ## Build the Quest app
 
 Needed once: Java 17, the Android SDK, Godot 4.7.2 with its export templates and the OpenXR addon. With
@@ -261,7 +281,7 @@ it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all cor
 
 `cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
 
-`viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd` and `viewer/tests/hands.gd` test the headset app on the desktop, `viewer/tests/desktop.gd`
+`viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd` and `viewer/tests/meeting.gd` test the headset app on the desktop, `viewer/tests/desktop.gd`
 uses the viewer on the PC with mouse and keyboard. The first lines of each file say how to start it.
 
 ## License

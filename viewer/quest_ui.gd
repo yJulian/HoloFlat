@@ -16,8 +16,8 @@ const FOLLOW_ANGLE := deg_to_rad(32.0)
 const FOLLOW_DISTANCE := 0.45
 const FOLLOW_SPEED := 4.0
 
-const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "pc": "Computer" }
-const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "pc": "pc" }
+const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "meet": "Meet", "pc": "Computer" }
+const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "meet": "people", "pc": "pc" }
 const COLUMNS := 3
 const PULL := 28.0 # pixels until a pinch pulls the page instead of clicking
 
@@ -536,6 +536,112 @@ func show_keypad(title: String, hint: String, value: String, length: int, dot: b
 		grid.add_child(b)
 	refresh.call()
 	return _start(title, _row(44, [left, grid]), back)
+
+
+## Letters instead of digits. Nothing at all is fine as well.
+func show_letters(title: String, hint: String, value: String, length: int, confirm: String, done: Callable, back: Callable) -> int:
+	var shown := _line("", 46, TEXT, 600)
+	shown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var field := PanelContainer.new()
+	field.add_theme_stylebox_override("panel", box(RAIL, 24, 18, LINE_HOVER))
+	field.add_child(shown)
+	var text := [value] # an array, because lambdas copy plain values
+	shown.text = value if value != "" else " "
+	var type := func(k: String) -> void:
+		if k == "erase":
+			text[0] = text[0].left(-1)
+		elif text[0].length() < length and not (k == " " and (text[0] == "" or text[0].ends_with(" "))):
+			text[0] += k if text[0] == "" or text[0].ends_with(" ") else k.to_lower()
+		shown.text = text[0] if text[0] != "" else " "
+	var grid := GridContainer.new()
+	grid.columns = 9
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	for i in 27:
+		var k := char(65 + i) if i < 26 else "erase"
+		var b := button(k if i < 26 else "", type.bind(k))
+		b.custom_minimum_size = Vector2(84, 84)
+		b.add_theme_font_size_override("font_size", 32)
+		_style(b, SURFACE, SURFACE_HOVER, 24)
+		if k == "erase":
+			b.icon = load("res://icons/erase.svg")
+			b.expand_icon = true
+		grid.add_child(b)
+	var space := button("Space", type.bind(" "))
+	space.custom_minimum_size.x = 360
+	var ok := button(confirm, func() -> void: done.call(text[0].strip_edges()), true)
+	var last := _row(18, [space, ok])
+	last.alignment = BoxContainer.ALIGNMENT_CENTER
+	var column := _column(20, [label(hint, 25, MUTED), field, grid, last])
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	return _start(title, column, back)
+
+
+## How the others see the person, `me` as in Meeting.me(), and the way into a meeting.
+func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: Callable, join: Callable) -> int:
+	var egg := EggPicture.new()
+	egg.color = me.color
+	egg.custom_minimum_size = Vector2(190, 230)
+	egg.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var name_ := _line(me.name if me.name != "" else "Guest", 30, TEXT, 600)
+	name_.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var left := _column(14, [name_, egg])
+	left.custom_minimum_size.x = 250
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	var grid := GridContainer.new()
+	grid.columns = 6
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
+	var spots: Array[Button] = []
+	var mark := func() -> void:
+		for i in spots.size():
+			var ring := TEXT if colors[i].is_equal_approx(egg.color) else Color.TRANSPARENT
+			_style(spots[i], colors[i], colors[i].lightened(0.2), 36, ring, TEXT)
+	for c in colors:
+		var b := button("", func() -> void:
+			egg.color = c
+			mark.call()
+			choose.call(c))
+		b.custom_minimum_size = Vector2(72, 72)
+		spots.push_back(b)
+		grid.add_child(b)
+	mark.call()
+	var right := _column(22, [_line("This is how the others see you", 25, MUTED), grid, button("Change the name", rename)])
+	right.alignment = BoxContainer.ALIGNMENT_CENTER
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
+	card.add_child(_row(30, [left, right]))
+	var column := _column(26, [card, label("To open a meeting, step into a scan and choose \"Meet here\" in its menu. Everybody else enters the code from there. The scan comes along.", 23, MUTED),
+			_buttons([["Enter the code of a meeting", join]])])
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	select("meet")
+	return _start(SECTIONS.meet, column)
+
+
+class EggPicture:
+	extends Control
+
+	var color := Color.WHITE:
+		set(c):
+			color = c
+			queue_redraw()
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	## The same shape as in egg.gdshader, darker towards the bottom.
+	func _draw() -> void:
+		var points := PackedVector2Array()
+		var colors := PackedColorArray()
+		for i in 72:
+			var a := i * TAU / 72.0
+			points.push_back(size / 2.0 + Vector2(cos(a) * 0.76 * (1.0 - 0.16 * sin(a)), -sin(a)) * size.y / 2.0)
+			colors.push_back(color * Color(1, 1, 1) * (0.72 + 0.28 * sin(a)) + Color(0, 0, 0, 1))
+		draw_polygon(points, colors)
+		points.push_back(points[0])
+		colors.push_back(colors[0])
+		draw_polyline_colors(points, colors, 2.0, true)
 
 
 # --- the panel in the room ------------------------------------------------------------------

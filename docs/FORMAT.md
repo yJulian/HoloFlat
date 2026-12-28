@@ -71,7 +71,7 @@ Folders around the ids and all other entries are ignored. A recording whose id a
 
 ## Interface of the PC program
 
-HTTP on port 47110. Every request except `/api/pair` needs `Authorization: Bearer <key>`. The PC answers
+HTTP on port 47110. Every request except `/api/pair` and those of a meeting needs `Authorization: Bearer <key>`. The PC answers
 the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","version":1,"port":47110}`.
 
 | Request | Purpose |
@@ -86,3 +86,22 @@ the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","v
 | `GET`, `DELETE /api/recordings/{id}/job` | Query the state, cancel |
 | `GET /api/scans` | Finished scans |
 | `GET /api/scans/{id}` | Load a `.holo`, also in byte ranges |
+| `POST /api/meetings` | Open a meeting in a scan, `{"scan":"<id>"}`, or get the one that is open there. Answer: `code`, `key`, `scan`, `title`, `bytes` |
+
+### Meetings
+
+These need no access key. `POST /api/meetings/join` takes `{"code":"123456"}` and gives the same answer as above; after 10 wrong
+codes within a minute all are refused. The other two want the `key` of that answer as `Authorization: Bearer <key>`.
+
+- `GET /api/meetings/scan`: the `.holo` of the meeting
+- `GET /api/meetings/live`: WebSocket. The first message is `{"name":"Ada","color":"5b8def"}`. The PC answers with
+  `{"you":1,"people":[{"id":1,"name":"Ada","color":"5b8def"}]}` and sends `people` again whenever somebody comes or leaves, or
+  `{"error":"..."}` if this is not possible
+
+Everything else is binary, up to 4096 bytes and 100 messages per second. The PC puts the number of the sender (1 byte) before it
+and passes it on to all others without looking into it. Whoever sends nothing for 15 seconds is taken out.
+
+| First byte | Content |
+| --- | --- |
+| 1 | Head in the coordinates of the scan: position 3 x f32, rotation 4 x i16 (divided by 32767), 20 times per second |
+| 2 | 40 ms of speech: 640 samples, 16,000 per second, 8 bits each with mu-law (sign in the highest bit, then the amount, not inverted) |

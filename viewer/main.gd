@@ -4,6 +4,7 @@ extends Node3D
 ## process of the same app. Both stay open, and one tells the other what to do, see switch_to().
 ## Desktop: godot --path viewer -- <file.holo>
 ##          godot --path viewer -- --server http://PC:47110 --code <pairing code>
+##          godot --path viewer -- --server http://PC:47110 --meet <code of a meeting>
 ##          godot --path viewer -- --scans <folder>
 ## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
 ## Everything that only the PC has is in desktop.gd.
@@ -12,6 +13,7 @@ const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
+const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
@@ -41,6 +43,9 @@ var hud: Hud
 var left_hand: XRController3D
 var hands: Hands # only in the headset
 var passthrough := false
+var meeting: Meeting # with others in the scan that is open
+var _path := "" # of that scan
+var _meeting_page := -1 # the menu that shows who is there
 var _loading: Thread
 var _boundary: Object
 var _boundary_retry := 0.0
@@ -135,6 +140,7 @@ func _ready() -> void:
 	var scans := ""
 	var server := ""
 	var code := ""
+	var meet := ""
 	var settings := "user://viewer.cfg"
 	var args := OS.get_cmdline_user_args()
 	var i := 0
@@ -144,6 +150,7 @@ func _ready() -> void:
 			"--server": server = value; i += 1
 			"--scans": scans = value; i += 1
 			"--code": code = value; i += 1
+			"--meet": meet = value; i += 1
 			"--settings": settings = value; i += 1
 			"--headset-ui", "--window-ui", "--repair": pass
 			"--out": i += 1
@@ -165,7 +172,9 @@ func _ready() -> void:
 		add_child(desktop)
 		desktop.open_wanted.connect(open)
 		desktop.setup(camera, teleport, scans, "" if shot_path != "" else settings)
-	if server != "" and ui == null:
+	if server != "" and meet != "" and ui == null:
+		_join_from_desktop(server.trim_suffix("/"), meet)
+	elif server != "" and ui == null:
 		open_from_server(server.trim_suffix("/"), code)
 	elif file != "":
 		open(file)
@@ -234,6 +243,8 @@ func carry_on(task: Dictionary) -> void:
 			_record(task.live)
 		"open":
 			open(task.path)
+		"meet":
+			_meet(task.path, task.meeting)
 		"look":
 			preview_page(task.folder)
 		"compute":
@@ -257,6 +268,7 @@ func show_section(name_: String) -> void:
 		"home": main_menu()
 		"scans": scans_page()
 		"recordings": recordings_page()
+		"meet": meet_page()
 		"pc": pc_page()
 
 
@@ -275,6 +287,7 @@ func show_message(text: String) -> void:
 func open(path: String, stay := false) -> void:
 	if _loading or await switch_to(true, { "do": "open", "path": path }):
 		return
+	leave_meeting()
 	show_message("Loading the scan …")
 	var file := HoloFile.new()
 	_loading = Thread.new()
@@ -290,6 +303,7 @@ func open(path: String, stay := false) -> void:
 		return
 	if cloud:
 		cloud.queue_free()
+	_path = path
 	cloud = SplatCloud.new()
 	add_child(cloud)
 	cloud.setup(file)
@@ -367,15 +381,175 @@ func main_menu() -> void:
 ## All that stays in the room while a scan is open. Everything else is in the window.
 func scan_menu() -> void:
 	set_passthrough(true)
+	if meeting:
+		_show_meeting()
+		return
 	var how := "Push the right stick forward to aim and let go to jump there.\nTurn with the stick to the sides."
 	if Hands.is_bare(left_hand) or Hands.is_bare(right_hand):
 		how = "Pinch and hold to aim, let go to jump there.\nFor this menu, turn your left palm to your face and pinch."
 	ui.show_message("Scan", how, [
 		["Back to the scan", resume_scan],
+		["Meet here", _open_meeting],
 		["Other scans", switch_to.bind(false, { "do": "scans" })],
 		["Close", switch_to.bind(false)]], resume_scan, "cube")
 	ui.select("")
 	ui.open(camera.global_transform)
+
+
+# --- meetings
+
+
+func meet_page() -> void:
+	ui.show_meet(Meeting.me(), Meeting.COLORS, func(c: Color) -> void: Meeting.set_me("color", c), name_page, join_page)
+
+
+func name_page() -> void:
+	ui.show_letters("Your name", "It hangs above your egg, where the others can see it.", Meeting.me().name, 12, "Save", func(t: String) -> void:
+		Meeting.set_me("name", t)
+		meet_page(), meet_page)
+
+
+func join_page() -> void:
+	ui.show_keypad("Join a meeting", "Enter the code. It is shown to whoever opened the meeting, and in the HoloFlat window on the PC.", "", 6, false, "Join",
+			func(t: String) -> bool: return t.length() == 6, _join, meet_page)
+
+
+## Whoever has the code needs no pairing.
+func _join(code: String) -> void:
+	with_pc(_join_now.bind(code), Callable(), false)
+
+
+func _join_now(code: String) -> void:
+	var page := ui.show_progress("Join a meeting", "Looking for the meeting")
+	var invitation: Variant = await link.join(code)
+	if page != ui.page:
+		return
+	if not invitation is Dictionary:
+		ui.show_message("Not joined", link.error, [["Enter again", join_page],
+				["Other IP address", address_page.bind(_join.bind(code), Callable(), false)]], meet_page, "people")
+		return
+	var show := func(text: String, fraction: float) -> void:
+		if page == ui.page:
+			ui.set_progress(text, fraction)
+	link.progress.connect(show)
+	var path := await link.fetch_for(invitation)
+	link.progress.disconnect(show)
+	if page != ui.page:
+		return
+	if path == "":
+		notice(link.error)
+	else:
+		_meet(path, invitation)
+
+
+func _join_from_desktop(server: String, code: String) -> void:
+	show_message("Joining the meeting …")
+	link.url = server
+	var invitation: Variant = await link.join(code)
+	var path := await link.fetch_for(invitation) if invitation is Dictionary else ""
+	if path == "":
+		fail(link.error)
+	else:
+		_meet(path, invitation)
+
+
+func _meet(path: String, invitation: Dictionary) -> void:
+	if await switch_to(true, { "do": "meet", "path": path, "meeting": invitation }):
+		return
+	await open(path)
+	if cloud and _path == path:
+		_enter(invitation)
+
+
+## In the scan that is open. The PC must have it, because the others get it from there.
+func _open_meeting() -> void:
+	with_pc(func() -> void:
+		var page := ui.show_progress("Meet here", "Opening the meeting")
+		var invitation: Variant = await link.call_json(HTTPClient.METHOD_POST, "/api/meetings", { "scan": _path.get_file().get_basename() })
+		if page != ui.page:
+			return
+		if invitation is Dictionary:
+			_enter(invitation)
+			scan_menu()
+		else:
+			notice("This scan is not on the PC, so the others cannot get it." if link.status == 404 else link.error))
+
+
+func _enter(invitation: Dictionary) -> void:
+	leave_meeting()
+	meeting = Meeting.new()
+	add_child(meeting)
+	meeting.visible = not passthrough
+	meeting.entered.connect(_stand_apart)
+	meeting.changed.connect(func() -> void:
+		if ui and ui.is_open() and ui.page == _meeting_page:
+			_show_meeting())
+	meeting.over.connect(func(why: String) -> void:
+		leave_meeting()
+		if ui:
+			notice(why)
+		else:
+			desktop.ui.tell(why))
+	invitation.url = link.url
+	meeting.join(invitation, Meeting.me(), func() -> Transform3D: return camera.global_transform)
+	_ask_for_microphone(meeting)
+
+
+func leave_meeting() -> void:
+	if meeting:
+		meeting.queue_free()
+		meeting = null
+
+
+## Only the headset speaks. On a PC the loudspeakers would send everybody their own voice back.
+func _ask_for_microphone(for_: Meeting) -> void:
+	if not OS.has_feature("android"):
+		return
+	if not OS.get_granted_permissions().has(MICROPHONE):
+		OS.request_permission(MICROPHONE)
+		await get_tree().on_request_permissions_result
+	if is_instance_valid(for_) and OS.get_granted_permissions().has(MICROPHONE):
+		for_.voice.listen()
+		for_.changed.emit()
+
+
+## Everybody starts at the same spot of the scan, so whoever comes later steps aside.
+func _stand_apart(place: int) -> void:
+	if place < 2:
+		return
+	var aside := Vector3.RIGHT.rotated(Vector3.UP, camera.global_rotation.y) * 0.8 * (place / 2) * (1 if place % 2 == 0 else -1)
+	var spot: Variant = teleport.nearest(camera.global_position + aside, 1.5)
+	if spot == null:
+		return
+	if desktop:
+		desktop.controls.go_to(spot)
+	else:
+		stand_at(spot)
+
+
+## Takes the place of the menu of the scan. It also comes again when somebody arrives or leaves.
+func _show_meeting() -> void:
+	var who := "Connecting to the PC"
+	if meeting.people > 0:
+		who = "You are alone so far" if meeting.people == 1 else "With %s" % ", ".join(meeting.names())
+	var voice := meeting.voice
+	var sound := "The others cannot hear you, because the app may not use the microphone."
+	if voice.can_hear():
+		sound = "Your microphone is off." if voice.muted else "The others can hear you."
+	var buttons := [["Back to the scan", resume_scan]]
+	if voice.can_hear():
+		buttons.push_back(["Speak again" if voice.muted else "Mute me", func() -> void:
+			voice.muted = not voice.muted
+			_show_meeting()])
+	buttons.push_back(["Leave the meeting", func() -> void:
+		leave_meeting()
+		scan_menu()])
+	_meeting_page = ui.show_message("Code  %s %s" % [meeting.code.left(3), meeting.code.right(3)], who + ".\n" + sound, buttons, resume_scan, "people")
+	ui.select("")
+	ui.open(camera.global_transform)
+
+
+# --- lists
 
 
 ## The newest recordings that are not computed yet and the newest scans, as cards.
@@ -521,37 +695,37 @@ func _watch_cable(delta: float) -> void:
 
 
 ## Runs `then` once the PC is found and paired, asking the person for whatever is missing.
-## `without` is what can be done instead without a PC, if anything.
-func with_pc(then: Callable, without := Callable()) -> void:
+## `without` is what can be done instead without a PC, if anything. A guest of a meeting is not `paired`.
+func with_pc(then: Callable, without := Callable(), paired := true) -> void:
 	var page := ui.show_progress("Connect to PC", "Looking for the PC")
 	var found := await link.find()
 	if page != ui.page:
 		return
 	if not found:
 		_show_link(false)
-		no_pc_page(then, without)
+		no_pc_page(then, without, paired)
 		return
 	var ok := await link.answers()
 	if page != ui.page:
 		return
-	if ok and link.status == 401:
+	if ok and link.status == 401 and paired:
 		_show_link(false)
 		code_page(then, without)
 	elif ok:
-		_show_link(true)
+		_show_link(link.status != 401)
 		then.call()
 	else:
-		no_pc_page(then, without)
+		no_pc_page(then, without, paired)
 
 
-func no_pc_page(then: Callable, without := Callable()) -> void:
-	var buttons := [["Search again", with_pc.bind(then, without)], ["Enter IP address", address_page.bind(then, without)]]
+func no_pc_page(then: Callable, without := Callable(), paired := true) -> void:
+	var buttons := [["Search again", with_pc.bind(then, without, paired)], ["Enter IP address", address_page.bind(then, without, paired)]]
 	if without.is_valid():
 		buttons.push_back(["Record without PC", without])
 	ui.show_message("No PC connected", "Start HoloFlat on the PC and plug the headset in over USB.\nWithout a cable, both must be in the same Wi-Fi.", buttons, main_menu, "pc")
 
 
-func address_page(then: Callable, without := Callable()) -> void:
+func address_page(then: Callable, without := Callable(), paired := true) -> void:
 	var start := link.address() if link.address() != "" else PcLink.address_start()
 	ui.show_keypad("IP address of the PC", "It is shown in the HoloFlat window on the PC.", start, 15, true, "Connect",
 			func(t: String) -> bool: return t.count(".") == 3 and t.is_valid_ip_address(),
@@ -561,11 +735,11 @@ func address_page(then: Callable, without := Callable()) -> void:
 				if page != ui.page:
 					return
 				if ok:
-					with_pc(then, without)
+					with_pc(then, without, paired)
 				else:
 					_show_link(false)
 					ui.show_message("No answer", "HoloFlat does not answer at %s. Is it running there?\nIf so, the Windows firewall is probably blocking the connection." % t, [
-						["Change address", address_page.bind(then, without)], ["Main menu", main_menu]], main_menu),
+						["Change address", address_page.bind(then, without, paired)], ["Main menu", main_menu]], main_menu),
 			main_menu)
 
 
@@ -622,6 +796,8 @@ func set_passthrough(on: bool) -> void:
 	get_viewport().transparent_bg = on
 	if cloud:
 		cloud.visible = not on
+	if meeting:
+		meeting.visible = not on
 
 
 ## Requests are refused until the session runs, so ask again until it worked.

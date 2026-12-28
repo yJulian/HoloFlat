@@ -1,5 +1,5 @@
-# Tests the PC program, builds the Docker image and the portable version for Windows. Pushes to main and version tags
-# publish the image as ghcr.io/<owner>/holoflat and the portable version under Releases.
+# Tests the PC program, builds the Docker image, the app for the headset and the portable version for Windows. Pushes to
+# main and version tags publish the image as ghcr.io/<owner>/holoflat and the others under Releases.
 name: PC program
 
 on:
@@ -74,10 +74,47 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
 
+  quest:
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: actions/cache@v6
+        with:
+          path: target/portable/*.zip
+          key: quest-${{ hashFiles('packaging/common.ps1', 'packaging/quest.ps1') }}
+      - name: Android SDK
+        run: |
+          1..20 | ForEach-Object { 'y' } | & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.1.0' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "failed ($LASTEXITCODE)" }
+      - name: Build
+        env:
+          # The headset takes updates only with the same key. Pull requests get one that is made for them.
+          QUEST_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.QUEST_KEYSTORE || '' }}
+          QUEST_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.QUEST_KEYSTORE_PASSWORD || '' }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and -not $env:QUEST_KEYSTORE) { throw 'the secret QUEST_KEYSTORE is missing' }
+          ./packaging/quest.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HoloFlat-Quest
+          path: dist/HoloFlat-Quest.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   # Not for pull requests, because Windows costs twice the minutes. Started by hand on a branch, everything is only
   # tried, nothing is published.
   portable:
-    needs: test
+    needs: [test, quest]
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
@@ -96,8 +133,8 @@ jobs:
         with:
           path: |
             target/portable/*.zip
-            target/portable/template.exe
-          key: portable-${{ hashFiles('packaging/portable.ps1') }}
+            target/portable/windows_release_x86_64.exe
+          key: portable-${{ hashFiles('packaging/common.ps1', 'packaging/portable.ps1') }}
       - name: Current Visual C++ runtime
         run: |
           Invoke-WebRequest https://aka.ms/vc14/vc_redist.x64.exe -OutFile vc_redist.exe
@@ -132,6 +169,11 @@ jobs:
           path: dist/*
           retention-days: 1
           compression-level: 0
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'push'
+        with:
+          name: HoloFlat-Quest
+          path: dist
       - name: Release
         if: github.event_name == 'push'
         env:
@@ -139,13 +181,16 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false # there may be no release to delete
           $files = (Get-Item dist/*).FullName
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and (gh release view $env:GITHUB_REF_NAME 2>$null)) {
+            # Built again. The title and the notes stay.
+            gh release upload $env:GITHUB_REF_NAME $files --clobber
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
             # A version like v0.1.0-preview comes before the finished one.
             $early = $env:GITHUB_REF_NAME.Contains('-') ? @('--prerelease') : @()
             gh release create $env:GITHUB_REF_NAME $files --verify-tag @early --title "HoloFlat $env:GITHUB_REF_NAME" --generate-notes
           } else {
             # Always the newest state of main, in place of the one before.
             gh release delete newest --cleanup-tag --yes 2>$null
-            gh release create newest $files --target $env:GITHUB_SHA --prerelease --title 'Newest build' --notes "Made from $env:GITHUB_SHA for Windows. The ZIP holds everything: unpack it and start holoflat.exe. HoloFlat-Viewer.exe only shows scans: drop a .holo file on it."
+            gh release create newest $files --target $env:GITHUB_SHA --prerelease --title 'Newest build' --notes "Made from $env:GITHUB_SHA for Windows. The ZIP holds everything: unpack it and start holoflat.exe. HoloFlat-Viewer.exe only shows scans: drop a .holo file on it. HoloFlat-Quest.apk is the app for the headset."
           }
           if ($LASTEXITCODE -ne 0) { throw 'the release failed' }

@@ -35,6 +35,7 @@ environment/defaults/default_clear_color=Color(0.05, 0.06, 0.08, 1)
 
 openxr/enabled=true
 openxr/enabled.windows=false
+openxr/enabled.linuxbsd=false
 openxr/reference_space=1
 openxr/environment_blend_mode=0
 openxr/extensions/meta/passthrough=true

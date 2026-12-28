@@ -183,6 +183,7 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
     measure(&rec, if more { "Headset version" } else { "Scan" }, &splats)?;
     let mut lite = vec![];
     if more {
+        rec.beside.clear(); // drawn from fewer splats, they would hold back the details that grow now
         let second =
             Job { steps: (job.steps as f32 * GROW_STEPS).ceil() as u32, progress: part(share, 1.0), ..job.clone() };
         // A little haze came back in the last steps. The steps for growing close these holes as well.

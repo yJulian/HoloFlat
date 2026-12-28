@@ -291,6 +291,10 @@ fn repaired_views_only_help_with_the_last_steps() {
     assert!(notes.contains("NVIDIA Fixer: 10 views"), "{notes}");
     assert!(!t.0.join("work/beside").exists() && !t.0.join("work/dataset/masks").exists());
 
+    let (seen, _, result) = go(Then::Goes, 300_000);
+    result.unwrap();
+    assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [0, 0, 10, 0], "growing takes only photos");
+
     for (then, why) in [(Then::NeverStarts, "no graphics card"), (Then::Fails, "ended unexpectedly")] {
         let (seen, notes, result) = go(then, 60_000);
         result.unwrap();

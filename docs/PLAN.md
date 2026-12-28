@@ -212,6 +212,8 @@ Bare walls came out blotchy, with clouds in front of them. Measured on two real 
       H100 and 88 ms for an L40) and the memory it takes. The limit of 6 GB is a guess
 - [ ] Repairing while the camera moves. It would need a few milliseconds and pictures that do not flicker
 - Looked at instead: Difix is older, slower and not for commercial use, and its page recommends Fixer
+- [ ] The viewer sorts splats on the processor: 0.04 s for 200,000, 0.27 s for a million, 0.77 s for 3 million (Iris Xe PC,
+      busy). With many millions the order lags behind while walking. Sorting on the graphics card would solve that
 
 **Fixer in the computation of a scan** (asked for on 2026-12-28, off at first)
 - [x] `beside.rs` draws views 0.3 to 0.7 m beside the photos, one for four photos: only where depth maps looked through the
@@ -221,8 +223,8 @@ Bare walls came out blotchy, with clouds in front of them. Measured on two real 
       grey picture in `masks`: 0.3 for repaired pixels, 0 for holes, their edges and what nobody saw
 - [x] If anything fails, the scan is finished without it and the list of activities says so. Held-back photos stay out
 - [x] Measured on the small recording (91 photos, 200,000 splats, 7,000 steps). Held back were three stretches of the way, 19
-      photos 0.3 to 0.7 m away from the others ("beside"), and every 8th of the rest ("on the way", 9 photos). All runs go on
-      from the same state, 15 views repaired on the processor in 4 to 5 minutes:
+      photos and on average 0.3 to 0.7 m from the next one left ("beside"), and every 8th of the rest ("on the way", 9
+      photos). All runs go on from the same state. 15 views took the processor 4 to 5 minutes:
 
       | last 2,100 steps | beside: dB, LPIPS | on the way: dB, LPIPS |
       | --- | --- | --- |
@@ -238,9 +240,9 @@ Bare walls came out blotchy, with clouds in front of them. Measured on two real 
 - Right after removing haze is the worst moment: the photos close the holes better than Fixer, and dark spots that it left
   stay in the scan. An earlier pair (every 8th of all photos held back) lost 0.2 dB. So the views are drawn after two
   thirds of these steps, which costs one more start of Brush
+- Growing beyond 200,000 splats goes on without the views. With them (2,000 steps, 246,000 splats) it lost 0.26 dB on the
+  way and won 0.12 dB beside it. So a scan of a million splats has even less of Fixer
 - [ ] Not tried: a real NVIDIA card, a large recording. More views, several rounds or views at other places could do more
-- [ ] The viewer sorts splats on the processor: 0.04 s for 200,000, 0.27 s for a million, 0.77 s for 3 million (Iris Xe PC,
-      busy). With many millions the order lags behind while walking. Sorting on the graphics card would solve that
 
 ### 6j. Comparing the photos faster (asked for on 2026-12-28)
 - [x] COLMAP finds and compares details with CUDA if there is an NVIDIA card with driver 580 or newer. Otherwise, or if that

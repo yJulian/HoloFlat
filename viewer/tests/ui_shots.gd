@@ -47,9 +47,13 @@ func pages(kind: String) -> void:
 	await shot(kind + "home")
 	if kind == "room_": # the rest looks the same
 		ui.show_message("Scan", "Push the right stick forward to aim and let go to jump there.\nTurn with the stick to the sides.",
-				[["Back to the scan", no], ["Other scans", no], ["Close", no]], no, "cube")
+				[["Back to the scan", no], ["To the start", no], ["Meet here", no], ["Scans", no], ["Close", no]], no, "cube")
 		ui.select("")
 		await shot(kind + "scan")
+		ui.show_message("Code  123 456", "With Anna, Ben\nThe others can hear you.",
+				[["Back to the scan", no], ["To the start", no], ["Mute me", no], ["Leave the meeting", no]], no, "people")
+		ui.select("")
+		await shot(kind + "meeting")
 		ui.show_message("Recording finished", "84 photos, 78% of what was seen is finished", [["Compute on the PC", no], ["Record again", no], ["Later", no]], no, "", photo)
 		await shot(kind + "recorded") # in 3D, if there is a photo of each camera
 		ui.select("home")

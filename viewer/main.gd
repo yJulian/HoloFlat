@@ -13,6 +13,7 @@ const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
+const REAL_STAIRS := 2.1 # metres of head above the real floor; higher up one climbs real stairs, and the scan stays
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PC_CODE := 6 # digits of a meeting over the PC
@@ -33,6 +34,7 @@ var aiming := false
 var pinching: XRController3D # a bare hand that aims
 var _pinch_time := 0.0
 var turned := false
+var _head := Vector2.ZERO # where the head was in the play space, last frame
 var shot_path := ""
 var shot_look := Vector2.ZERO
 var desktop: Desktop # only on the PC
@@ -47,6 +49,7 @@ var hands: Hands # only in the headset
 var passthrough := false
 var meeting: Meeting # with others in the scan that is open
 var _path := "" # of that scan
+var _manifest := {} # of that scan, for the way back to the start
 var _meeting_page := -1 # the menu that shows who is there
 var _door_page := -1 # the one that asks whether somebody may come in
 var _loading: Thread
@@ -318,12 +321,8 @@ func open(path: String, stay := false) -> void:
 	if desktop:
 		desktop.show_scan(path, file, cloud, stay)
 	else:
-		var s: Dictionary = file.manifest.spawn
-		origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
-		stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
-		if file.manifest.kind == "object":
-			# Start in front of an object instead of inside it.
-			stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
+		_manifest = file.manifest
+		to_start()
 		resume_scan()
 	print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
 	if shot_path != "":
@@ -395,8 +394,11 @@ func scan_menu() -> void:
 		how = "Pinch and hold to aim, let go to jump there.\nFor this menu, turn your left palm to your face and pinch."
 	ui.show_message("Scan", how, [
 		["Back to the scan", resume_scan],
+		["To the start", func() -> void:
+			to_start()
+			resume_scan()],
 		["Meet here", _open_meeting],
-		["Other scans", switch_to.bind(false, { "do": "scans" })],
+		["Scans", switch_to.bind(false, { "do": "scans" })],
 		["Close", switch_to.bind(false)]], resume_scan, "cube")
 	ui.select("")
 	ui.open(camera.global_transform)
@@ -668,7 +670,9 @@ func _show_meeting() -> void:
 	var sound := "The others cannot hear you, because the app may not use the microphone."
 	if voice.can_hear():
 		sound = "Your microphone is off." if voice.muted else "The others can hear you."
-	var buttons := [["Back to the scan", resume_scan]]
+	var buttons := [["Back to the scan", resume_scan], ["To the start", func() -> void:
+		to_start()
+		resume_scan()]]
 	if voice.can_hear():
 		buttons.push_back(["Speak again" if voice.muted else "Mute me", func() -> void:
 			voice.muted = not voice.muted
@@ -1091,6 +1095,18 @@ func _compute_now(folder: String) -> void:
 		open(path)
 
 
+## Puts the person where the scan starts, in front of it if it is an object.
+func to_start() -> void:
+	if _manifest.is_empty():
+		return
+	var s: Dictionary = _manifest.spawn
+	origin.rotation.y = 0.0 if _manifest.kind == "object" else float(s.yaw)
+	stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
+	if _manifest.kind == "object":
+		# Start in front of an object instead of inside it.
+		stand_at(origin.position + Vector3(0, 0, _manifest.max[2] - s.position[2] + 1.0))
+
+
 ## Puts the person's head, not the play space centre, above the target.
 func stand_at(p: Vector3) -> void:
 	var offset := camera.global_position - origin.global_position
@@ -1109,6 +1125,7 @@ func _process(delta: float) -> void:
 	if in_vr:
 		_hide_boundary(delta)
 		_vr_controls(delta)
+		_follow_floor()
 		if recorder.running and not ui.is_open():
 			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:
@@ -1202,6 +1219,19 @@ func _vr_controls(delta: float) -> void:
 		turn(-signf(stick.x) * PI / 4.0)
 	elif absf(stick.x) < 0.3:
 		turned = false
+
+
+## While the head walks sideways, the floor of the scan pulls the play space up or down, as far as the way goes.
+func _follow_floor() -> void:
+	var now := Vector2(camera.position.x, camera.position.z)
+	var walked := now.distance_to(_head)
+	_head = now
+	if cloud == null or ui.is_open() or passthrough or walked > 0.5 or camera.position.y > REAL_STAIRS \
+			or not choices.of("follow_floor"):
+		return # more than half a metre in one frame is the tracking, not a step
+	var below := teleport.follow(camera.global_position, origin.global_position.y)
+	if not is_nan(below):
+		origin.global_position.y += Teleport.lift(below - origin.global_position.y, walked)
 
 
 func draw_arc_line(t: Dictionary) -> void:

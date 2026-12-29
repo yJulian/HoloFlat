@@ -450,7 +450,7 @@ func _show_stereo_in_window(photo: String, area: Control, for_page: int) -> void
 
 
 static func _buttons(buttons: Array) -> HBoxContainer:
-	var row := _row(18)
+	var row := _row(18 if buttons.size() < 5 else 6) # five must fit as well
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	for i in buttons.size():
 		row.add_child(button(buttons[i][0], buttons[i][1], i == 0))

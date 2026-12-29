@@ -16,6 +16,7 @@ __pycache__/
 /viewer/android
 /viewer/addons/webrtc_native
 /cloudflare/.wrangler
-/cloudflare/.dev.vars
+/cloudflare/.dev.vars*
+/cloudflare/.env*
 node_modules
 /packaging/meet/.env

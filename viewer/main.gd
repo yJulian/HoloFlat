@@ -474,7 +474,7 @@ func password_page(then: Callable, back: Callable) -> void:
 	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % Meeting.setting("server", ""), "", 40, "Next",
 			func(t: String) -> void:
 				Meeting.set_me("password", t)
-				then.call(), back, true)
+				then.call(), back, true, true)
 
 func _join_now(code: String) -> void:
 	var page := ui.show_progress("Join a meeting", "Looking for the meeting")

@@ -1,7 +1,7 @@
 extends "res://tests/meeting.gd"
 ## Three people meet over the internet way, one with the headset app and two made up. Needs crates/holo-meet running and
 ## the WebRTC plugin in addons/webrtc_native:
-## godot --path viewer res://tests/direct.tscn -- --headset-ui [--relay] --at <ip:port> --password <a-z 0-9> --scan <file> [--out <folder>]
+## godot --path viewer res://tests/direct.tscn -- --headset-ui [--relay] --at <ip:port> --password <password> --scan <file> [--out <folder>]
 ## With --relay only connections over the TURN server are allowed.
 
 var at := ""
@@ -27,7 +27,11 @@ func person(relay: bool) -> DirectMeeting:
 
 
 func type(text: String) -> void:
+	var big := false
 	for c in text:
+		if c.to_lower() != c.to_upper() and big != (c == c.to_upper()):
+			await click("abc" if big else "ABC")
+			big = not big
 		await click(c)
 
 
@@ -63,7 +67,9 @@ func _ready() -> void:
 	await type(at)
 	await shot("direct_server")
 	await click("Next")
-	await type("wrong")
+	await type("Wrong-1aB")
+	check(find_text("Wrong-1aB") != null, "a password can have capital letters")
+	await shot("direct_password")
 	await click("Next")
 	await until(func() -> bool: return find_text("password of the meeting server is wrong") != null)
 	check(find_text("password of the meeting server is wrong") != null, "a wrong password is told")

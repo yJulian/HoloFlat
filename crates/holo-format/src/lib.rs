@@ -4,7 +4,7 @@ pub mod chunk;
 pub mod container;
 pub mod ply;
 
-pub use container::{read_manifest, read_splats, rewrite, write_holo, Kind, Manifest, Spawn, WriteOptions};
+pub use container::{pack, read_manifest, read_splats, rewrite, write_holo, ChunkInfo, Kind, Level, Manifest, Spawn, WriteOptions};
 
 use glam::{Quat, Vec3};
 

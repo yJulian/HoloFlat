@@ -12,6 +12,7 @@ var automatic: Automatic # for the scan that is open
 var _choices: Settings
 var _xr: OpenXRInterface # null without a headset, then nothing is measured
 var _scan := {} # what the scan tells about itself
+var _before := [] # the same two for the scan before
 var _frames := 0
 var _since := 0
 var _logged := [0, 0.0] # frames and seconds since the last line in the log
@@ -26,9 +27,16 @@ func _init(choices: Settings) -> void:
 
 ## A scan is about to be opened, `about` is from HoloFile.about(). Returns how many splats to load.
 func begin(about: Dictionary) -> int:
+	_before = [_scan, automatic]
 	_scan = about
 	automatic = Automatic.new(HoloFile.offers(about), _choices.of("automatic").get(_kind(), {}))
 	return budget()
+
+
+## It could not be opened, so the one before is still there.
+func undo() -> void:
+	_scan = _before[0]
+	automatic = _before[1]
 
 
 ## 0: all.

@@ -42,12 +42,23 @@ static func about(path: String) -> Dictionary:
 ## Large scans are in the file several times, with fewer and fewer splats. All of these as {"name", "count", "files"}.
 static func versions(of: Dictionary) -> Array[Dictionary]:
 	var all: Array[Dictionary] = [_version("full", of.chunks)]
-	var levels: Variant = of.chunks.map(func(c: Dictionary) -> int: return c.levels.size() if c.get("levels") is Array else 0).min()
+	var levels: Variant = of.chunks.map(_levels).min()
 	for n in (levels if levels != null else 0):
 		all.push_back(_version("level %d" % (n + 1), of.chunks.map(func(c: Dictionary) -> Dictionary: return c.levels[n])))
 	if of.get("lite") is Dictionary:
 		all.push_back(_version("lite", of.lite.chunks))
 	return all
+
+
+## How many levels a chunk has. What comes after a strange one does not count.
+static func _levels(c: Dictionary) -> int:
+	var list: Variant = c.get("levels")
+	if not list is Array:
+		return 0
+	for i in list.size():
+		if not list[i] is Dictionary or not list[i].get("file") is String or not (list[i].get("count") is float or list[i].get("count") is int):
+			return i
+	return list.size()
 
 
 static func _version(name_: String, parts: Array) -> Dictionary:
@@ -101,18 +112,29 @@ func read(path: String, budget: int) -> void:
 		error = "The file needs a newer version of HoloFlat."
 	else:
 		manifest = parsed
-		version = choose(manifest, budget)
-		for f: String in version.files:
-			if stopped:
-				error = "Not needed any more."
-				break
-			if not _decode(zip.read_file(f), version.share):
-				error = "The file is damaged (%s)." % f
-				break
-			progress += 1.0 / version.files.size()
-		if error == "" and positions.is_empty():
-			error = "The file contains no splats."
+		error = _read_version(zip, budget)
+		if error != "" and not stopped and version.name != "full":
+			# A smaller version that is damaged does not cost the scan. Without them in the manifest nobody chooses them again.
+			manifest.erase("lite")
+			for c: Dictionary in manifest.chunks:
+				c.erase("levels")
+			error = _read_version(zip, budget)
 	zip.close()
+
+
+## Returns what went wrong.
+func _read_version(zip: ZIPReader, budget: int) -> String:
+	for list: Variant in [positions, position_data, rotation_data, scale_data, color_data, chunks]:
+		list.clear()
+	progress = 0.0
+	version = choose(manifest, budget)
+	for f: String in version.files:
+		if stopped:
+			return "Not needed any more."
+		if not zip.file_exists(f) or not _decode(zip.read_file(f), version.share):
+			return "The file is damaged (%s)." % f
+		progress += 1.0 / version.files.size()
+	return "" if not positions.is_empty() else "The file contains no splats."
 
 
 func _decode(d: PackedByteArray, share: float) -> bool:

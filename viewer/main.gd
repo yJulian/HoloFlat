@@ -324,8 +324,9 @@ func open(path: String) -> void:
 	if file.error != "":
 		splats.free()
 		if cloud and detail:
-			detail.begin(cloud.manifest) # it is still there
+			detail.undo()
 		fail(file.error)
+		change_detail()
 		return
 	if cloud:
 		cloud.queue_free()
@@ -346,6 +347,7 @@ func open(path: String) -> void:
 		detail.tell(file, (Time.get_ticks_msec() - start) / 1000.0)
 	if shot_path != "":
 		take_shot()
+	change_detail() # somebody may have chosen another number meanwhile
 
 
 ## On a thread.

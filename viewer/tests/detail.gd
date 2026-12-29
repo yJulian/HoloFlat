@@ -117,6 +117,20 @@ func versions() -> void:
 	check(HoloFile.offers(HoloFile.about(levels)) == ([200, 400, 800, 1600] as Array[int]), "levels: what makes a difference")
 	check(HoloFile.offers(HoloFile.about(plain)) == ([1600] as Array[int]), "plain: there is only one")
 	check(HoloFile.about(FOLDER.path_join("none.holo")).is_empty(), "nothing about a file that is not there")
+	var broken := scan("broken", 1600, 320, true)
+	var bytes := FileAccess.get_file_as_bytes(broken)
+	var entry := "levels/1/00001.hsp".to_ascii_buffer()
+	var from := bytes.find(entry[0])
+	while from >= 0: # another name for the entry, but not in the manifest, where a quotation mark comes before it
+		if bytes[from - 1] != 34 and bytes.slice(from, from + entry.size()) == entry:
+			bytes[from] = 120
+		from = bytes.find(entry[0], from + 1)
+	FileAccess.open(broken, FileAccess.WRITE).store_buffer(bytes)
+	var b := HoloFile.load_file(broken, 800)
+	check(b.error == "" and b.version.name == "full" and b.positions.size() == 800 and HoloFile.choose(b.manifest, 800) == b.version,
+			"a level that is missing does not cost the scan %s" % b.error)
+	var odd := { "chunks": [{ "file": "a", "count": 9, "levels": [{ "file": "b", "count": 4 }, 5] }, { "file": "c", "count": 9, "levels": [{ "file": "d", "count": 4 }, {}] }] }
+	check(HoloFile.versions(odd).size() == 2, "strange levels are left out")
 	var f := HoloFile.new()
 	f.stopped = true
 	f.read(all, 0)
@@ -150,20 +164,28 @@ func too_slow() -> void:
 		a.feed(1.0, 40.0, 72.0)
 		seconds += 1
 	check(a.budget == 125_000 and seconds == 6, "too slow: %d after %d seconds, the first 3 do not count" % [a.budget, seconds])
-	check(show_for(a, 120, 200_000) == [], "and never back in two hours")
+	check(show_for(a, 2, 200_000) == [], "and not back at once")
 	check(show_for(Automatic.new(LARGE), 60, 10_000) == [125_000, 100_000], "far too slow: down to the least, and no further")
+	a = Automatic.new(LARGE)
+	show_for(a, 1, 10_000)
+	check(a.budget == 100_000 and show_for(a, 10, 9_000_000).back() == 1_000_000, "when it was only for a while, it comes back up")
+	a.feed(60.0, 0.1, 72.0)
+	check(a.feed(1.0, 72.0, 72.0) == false and a.budget == 1_000_000, "a minute without any picture is no slow drawing")
 
 
 func fast() -> void:
 	var a := Automatic.new(LARGE)
 	check(show_for(a, 60, 9_000_000) == [500_000, 1_000_000], "fast: up to everything there is")
 	a = Automatic.new(LARGE)
-	check(show_for(a, 120, 460_000) == [500_000, 1_000_000, 500_000], "in between: tries more, goes back and stays there")
+	check(show_for(a, 3, 460_000) == [500_000, 1_000_000, 500_000], "in between: tries more and goes back")
 	a = Automatic.new(LARGE)
-	check(show_for(a, 120, 400_000) == [500_000, 250_000], "the same a little slower")
-	check(a.known() == { "start": 250_000, "too_much": 500_000 }, "and knows why")
+	check(show_for(a, 3, 400_000) == [500_000, 250_000], "the same a little slower")
+	check(a.known() == { "start": 250_000, "too_much": 500_000, "tries": 1 }, "and knows why")
+	var went := show_for(a, 240, 400_000)
+	check(went == [500_000, 250_000, 500_000, 250_000, 500_000, 250_000, 500_000, 250_000].slice(0, went.size()) and went.size() <= 6,
+			"in four hours it tries again %d times" % (went.size() / 2))
 	var again := Automatic.new(LARGE, a.known())
-	check(again.budget == 250_000 and show_for(again, 120, 9_000_000) == [], "the next time it does not even try")
+	check(again.budget == 250_000 and show_for(again, 45, 9_000_000) == [], "and the next time it does not even try for a long time")
 	var gap: Array[int] = [200_000, 1_000_000]
 	check(show_for(Automatic.new(gap), 60, 9_000_000) == [], "five times as many at once are too risky")
 
@@ -177,13 +199,13 @@ func disturbed() -> void:
 	check(show_for(a, 60, 9_000_000, once) == [500_000, 1_000_000], "one alone only delays")
 	a = Automatic.new(LARGE) # before the function, which keeps the one it finds
 	var swing := func(fps: float, s: int) -> float: return fps if s % 2 == 0 else minf(fps, 72.0 * 150_000 / a.budget)
-	check(show_for(a, 120, 9_000_000, swing) == [125_000], "juddering every other second: fewer, and then rest")
+	check(show_for(a, 3, 9_000_000, swing) == [125_000], "juddering every other second: fewer")
 	var close := func(fps: float, s: int) -> float: return fps * (1.06 if s % 4 < 2 else 0.94)
 	for limit in range(100_000, 1_200_000, 50_000):
 		a = Automatic.new(LARGE)
 		var went := show_for(a, 60, limit, close)
 		var later := show_for(a, 120, limit, close)
-		if went.size() > 3 or later != []:
+		if went.size() > 9 or later.size() > 2:
 			check(false, "a headset for %d splats swings: %s, then %s" % [limit, went, later])
 			return
 	check(true, "comes to rest on every headset")
@@ -196,7 +218,7 @@ func disturbed() -> void:
 
 
 func other_scans() -> void:
-	var known := { "start": 250_000, "too_much": 500_000 }
+	var known := { "start": 250_000, "too_much": 500_000, "tries": 5 }
 	var near: Array[int] = [120_000, 240_000, 480_000]
 	check(show_for(Automatic.new(near, known), 60, 9_000_000) == [], "480,000 are not tried if 500,000 were too much")
 	var free: Array[int] = [110_000, 220_000, 440_000]
@@ -269,7 +291,7 @@ func room() -> void:
 	check(main._changing and main.cloud.version.name == "level 1", "the old splats stay while more are loaded")
 	await until(func() -> bool: return not main._changing)
 	check(main.cloud.version.name == "full" and main.cloud.has_order, "then all are shown")
-	check(main.choices.of("automatic").room == { "start": 300_000, "too_much": 0 }, "what is known is kept")
+	check(main.choices.of("automatic").room == { "start": 300_000, "too_much": 0, "tries": 0 }, "what is known is kept")
 	for i in 8:
 		main.detail.take(1.0, 30.0, 72.0)
 	await until(func() -> bool: return not main._changing)
@@ -303,10 +325,19 @@ func room() -> void:
 	await main.open(other)
 	await until(func() -> bool: return not main._changing)
 	await process_frame
+	var budget: int = main.detail.budget()
+	var automatic: Automatic = main.detail.automatic
+	await main.open(FOLDER.path_join("none.holo"))
+	check(main.detail.automatic == automatic and main.detail.budget() == budget and main._path == other, "a scan that cannot be opened changes nothing")
 	var clouds := main.get_children().filter(func(n: Node) -> bool: return n is SplatCloud)
 	check(main._path == other and clouds == [main.cloud] and main.cloud.manifest.title == "other", "another scan that is opened meanwhile wins")
+	main._choose_splats(200_000)
+	main.open(big)
+	main._choose_splats(0)
+	await until(func() -> bool: return not main._loading and not main._changing)
+	check(main.cloud.manifest.title == "big" and main.cloud.version.name == "full", "a choice while a scan is opened counts for it")
 	main._choose_splats(-1)
-	await main.open(big)
+	await until(func() -> bool: return not main._changing)
 	DirAccess.remove_absolute(big)
 	main._choose_splats(0)
 	await until(func() -> bool: return not main._changing)

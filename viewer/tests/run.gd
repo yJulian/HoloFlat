@@ -239,6 +239,13 @@ func places_to_go() -> void:
 	check(r.valid and r.hit.x > 8.25 and r.hit.y > 0.3, "places: into the front of a step")
 	r = t.aim(Vector3(2.7, 1.5, 0.5), Vector3(0.3, -1, 0))
 	check(r.valid and is_equal_approx(r.hit.y, 0.03), "places: below a gallery it lands below")
+	var gap := plan(strip(0, 24, func(_x: int) -> float: return 0.0) + strip(0, 6, func(_x: int) -> float: return 2.7) \
+			+ strip(11, 24, func(_x: int) -> float: return 2.7)) # nobody walked on 1.25 m of the upper floor
+	var through := 0
+	for x in 20: # so flat that none gets higher than 2.6 m
+		r = gap.aim(Vector3(0.6 + x * 0.1, 1.3, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(45)))
+		through += int(r.valid and r.hit.y > 1.0)
+	check(through == 0, "places: %d of 20 arcs go through the ceiling" % through)
 	r = t.aim(Vector3(4.0, 2.74 + 1.3, 0.5), Vector3(1, -0.2, 0))
 	check(r.valid and r.hit.x > 6.0 and r.hit.y < 1.0, "places: over the railing to the floor below")
 	check(not t.aim(Vector3(40.0, 1.4, 0.5), Vector3.FORWARD).valid, "places: not far outside")
@@ -254,6 +261,8 @@ func places_to_go() -> void:
 	check(is_equal_approx(t.nearest(Vector3(9.0, 1.0, 0.5), 0.5).y, 0.64), "places: the step that is there")
 	check(is_equal_approx(t.level_at(Vector3(4.0, 4.0, 0.5)), 2.74) and is_equal_approx(t.level_at(Vector3(4.0, 1.6, 0.5)), 0.03),
 			"places: the floor below a place")
+	check(is_equal_approx(t.level_at(Vector3(4.0, 4.0, 3.0)), 2.74) and is_equal_approx(t.level_at(Vector3(4.0, 1.6, 3.0)), 0.03),
+			"places: also beside the way")
 	var down: Variant = t.floor_along(Vector3(2.0, 1.6, 1.7), Vector3(0, -1, -1).normalized())
 	check(down != null and absf(down.y - 0.03) < 0.001 and absf(down.z - 0.1) < 0.1, "places: the floor below the mouse")
 	check(t.floor_along(Vector3(2.0, 1.6, 0.5), Vector3.UP) == null, "places: none above")

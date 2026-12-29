@@ -98,20 +98,17 @@ func _crossed(p: Vector3, q: Vector3) -> Variant:
 			continue
 		for spot: Vector3 in places:
 			# From above, or from the side into the front of a step.
-			if b.y <= spot.y and (a.y > spot.y or b.y > spot.y - RISER and not _under(a, spot.y)):
+			if b.y <= spot.y and (a.y > spot.y or b.y > spot.y - RISER and _can_step(a, spot.y)):
 				var own := _key(b.x, b.z) == _key(spot.x, spot.z)
 				return Vector3(b.x, spot.y, b.z) if own or _floors.is_empty() else spot # the middle of the cell
 		a = b
 	return null
 
 
-## Whether the arc was below this floor already before it came to this cell.
-func _under(a: Vector3, y: float) -> bool:
-	var places := _places(a)
-	for spot: Vector3 in places:
-		if absf(spot.y - y) < 0.02:
-			return a.y <= spot.y
-	return places.is_empty() and a.y <= y
+## Whether the arc was above a floor before from which one can step up to this height. Otherwise it comes from below, and
+## what it runs into is the ceiling.
+func _can_step(a: Vector3, y: float) -> bool:
+	return _places(a).any(func(spot: Vector3) -> bool: return spot.y < y - 0.02 and spot.y >= y - RISER and a.y > spot.y)
 
 
 ## Where a straight line, such as the one below the mouse, first comes down on a free place, or null.
@@ -153,13 +150,20 @@ func nearest(p: Vector3, reach: float) -> Variant:
 	return best
 
 
-## The floor somebody who stands at `p` is on: the highest one at or below it, or the lowest one if there is none.
+## The floor below `p`: the highest one there, and where nobody walked, that of the closest place that is not higher.
 func level_at(p: Vector3) -> float:
-	var list := _places(p)
-	for spot: Vector3 in list:
+	for spot: Vector3 in _places(p):
 		if spot.y <= p.y + DEAD:
 			return spot.y
-	return (list[list.size() - 1] as Vector3).y if not list.is_empty() else _lowest
+	var best := _lowest
+	var least := INF
+	for k: Vector2i in _floors:
+		var far := Vector2((k.x + 0.5) * _cell - p.x, (k.y + 0.5) * _cell - p.z).length_squared()
+		for y in _floors[k] as PackedFloat32Array:
+			if y <= p.y + DEAD and (far < least or far == least and y > best):
+				least = far
+				best = y
+	return best
 
 
 ## The height of the floor somebody on `floor_` comes to at `head`, at most a step up or down away.

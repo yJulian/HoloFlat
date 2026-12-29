@@ -5,7 +5,7 @@ use glam::Vec3;
 use holo_format::{ply, Splat};
 use holo_pc::backend::{load_all, Backend, Job, Preview, ProcessBackend};
 use holo_pc::fixer::{Going, Repairer, Repairs};
-use holo_pc::recording::{allowed_file, Recording};
+use holo_pc::recording::{allowed_file, DepthFrame, ImageFrame, Recording};
 use holo_pc::server::{router, App, Effort, Quality};
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -159,16 +159,102 @@ fn a_desk_is_no_floor_for_somebody_who_sits_there() {
     assert!(!cells.is_empty() && cells.iter().all(|c| c[1] == 0.0) && spawn.position[1] == 0.0, "{cells:?}");
 }
 
+/// Moves everything the headset measured up or down, as a tracking that is off does.
+fn shifted(rec: &Recording, dy: f32) -> Recording {
+    let mut rec = rec.clone();
+    rec.images.iter_mut().for_each(|f| f.pose.pos[1] += dy);
+    rec.depths.iter_mut().for_each(|f| f.pose.pos[1] += dy);
+    rec
+}
+
+fn heights(cells: &[[f32; 3]]) -> usize {
+    let mut all: Vec<i32> = cells.iter().map(|c| (c[1] * 100.0).round() as i32).collect();
+    all.sort();
+    all.dedup();
+    all.len()
+}
+
+fn flat_room(t: &Temp) -> Recording {
+    let dir = t.0.join("flat");
+    holo_pc::demo::write_rough(&dir, 24).unwrap();
+    Recording::load(&dir).unwrap()
+}
+
+fn share_off(cells: &[[f32; 3]]) -> f32 {
+    cells.iter().filter(|c| stairs_error(c).abs() > 0.1).count() as f32 / cells.len() as f32
+}
+
 #[test]
-fn without_depth_maps_the_head_tells_the_floor() {
+fn a_flat_room_has_one_height_whatever_the_tracking_and_the_depth_maps() {
+    let t = Temp::new("flat-one");
+    let rec = flat_room(&t);
+    let mut blind = rec.clone();
+    blind.depths.clear();
+    for dy in [-0.3, -0.09, 0.07, 0.2] {
+        let (cells, _) = holo_pc::floor::walkable(&shifted(&rec, dy), 0.25);
+        assert_eq!(heights(&cells), 1, "with depth maps, shifted by {dy}: {cells:?}");
+        assert!((cells[0][1] - dy).abs() < 0.05);
+        // Without them the floor is where the headset tracks from.
+        let (cells, _) = holo_pc::floor::walkable(&shifted(&blind, dy), 0.25);
+        assert!(cells.iter().all(|c| c[1] == 0.0), "blind, shifted by {dy}");
+    }
+}
+
+#[test]
+fn sitting_at_the_start_or_crouching_does_not_lift_the_floor() {
+    let t = Temp::new("flat-sit");
+    let rec = flat_room(&t);
+    let lower = |from: usize, to: usize| {
+        let mut r = rec.clone();
+        r.images[from..to].iter_mut().for_each(|f| f.pose.pos[1] -= 0.5);
+        r
+    };
+    // Starts sitting, with the floor measured below 1.1 m; and a crouch in the middle, which lasts long.
+    for (name, r) in [("sitting", lower(0, 10)), ("crouching", lower(30, 42))] {
+        let mut blind = r.clone();
+        blind.depths.clear();
+        for r in [r, blind] {
+            let (cells, spawn) = holo_pc::floor::walkable(&r, 0.25);
+            assert!(cells.iter().all(|c| c[1] == 0.0) && spawn.position[1] == 0.0, "{name}: {cells:?}");
+        }
+    }
+}
+
+#[test]
+fn stairs_stay_right_when_the_recording_starts_sitting_or_is_mostly_upstairs() {
+    let t = Temp::new("stairs-variants");
+    let (rec, way) = stairs(&t);
+    let mut sitting = rec.clone();
+    for (f, s) in sitting.images.iter_mut().zip(&way).take(20) {
+        f.pose.pos[1] = s.foot.y + 1.1;
+    }
+    let (cells, _) = holo_pc::floor::walkable(&sitting, 0.25);
+    assert!(share_off(&cells) < 0.02, "sitting: {}", share_off(&cells));
+    // The part upstairs, three times more.
+    let (lo, hi) = (way.iter().position(|s| s.upstairs).unwrap(), way.iter().rposition(|s| s.upstairs).unwrap());
+    let (t0, t1) = (rec.images[lo].t_ns, rec.images[hi].t_ns);
+    let mut up = rec.clone();
+    for k in 1..=3 {
+        let later = 1_000_000_000_000 * k;
+        let part = |t_ns: i64| (t0..=t1).contains(&t_ns);
+        let images = rec.images.iter().filter(|f| part(f.t_ns));
+        up.images.extend(images.cloned().map(|f| ImageFrame { t_ns: f.t_ns + later, ..f }));
+        let depths = rec.depths.iter().filter(|f| part(f.t_ns));
+        up.depths.extend(depths.cloned().map(|f| DepthFrame { t_ns: f.t_ns + later, ..f }));
+    }
+    up.images.sort_by_key(|f| f.t_ns);
+    up.depths.sort_by_key(|f| f.t_ns);
+    let (cells, _) = holo_pc::floor::walkable(&up, 0.25);
+    assert!(share_off(&cells) < 0.02, "upstairs: {}", share_off(&cells));
+}
+
+#[test]
+fn without_depth_maps_the_floor_is_0_until_the_head_is_a_storey_higher() {
     let t = Temp::new("stairs-blind");
-    let (mut rec, way) = stairs(&t);
+    let (mut rec, _) = stairs(&t);
     rec.depths.clear();
     let (cells, spawn) = holo_pc::floor::walkable(&rec, 0.25);
-    let off = cells.iter().filter(|c| stairs_error(c).abs() > 0.3).count();
-    assert!(off * 10 < cells.len(), "{off} of {} cells are more than 30 cm off", cells.len());
-    assert!(cells.iter().any(|c| c[1] < -0.6) && cells.iter().any(|c| c[1] > 2.3));
-    assert!((spawn.position[1] - way[0].foot.y).abs() < 0.2, "{spawn:?}");
+    assert!(cells.iter().any(|c| c[1] > 2.0) && spawn.position[1] == 0.0);
 }
 
 #[test]

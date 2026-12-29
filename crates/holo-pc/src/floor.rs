@@ -22,6 +22,8 @@ const APART: f32 = 0.9;
 const SLOPE: f32 = 1.0;
 /// Cost of each metre by which the first measured floor is away from 0.
 const START: f32 = 2.0;
+/// How close to 0 a measured floor has to be to count as the floor the headset tracks from.
+const ZERO: f32 = 0.35;
 
 fn column(v: f32) -> i32 {
     (v / COLUMN).floor() as i32
@@ -123,6 +125,35 @@ impl Columns {
     }
 }
 
+/// The floor when there are no depth maps: 0, as the headset tracks from there, until the head is at another height than
+/// usual for long, or by most of a storey. A crouch or sitting down must not move it.
+fn without_depth(heads: &[Vec3], tall: f32) -> Vec<f32> {
+    // How far off the usual height counts, and for how many photos in a row: a storey for a short time, much less for long.
+    const CHANGES: [(f32, usize); 2] = [(1.5, 10), (0.8, 300)];
+    let mut out = vec![0.0f32; heads.len()];
+    let mut floor = 0.0;
+    let mut since: [Option<usize>; 2] = [None; 2];
+    for i in 0..heads.len() {
+        let off = (heads[i].y - floor - tall).abs();
+        let mut change = None;
+        for (k, (most, long)) in CHANGES.iter().enumerate() {
+            since[k] = if off > *most { since[k].or(Some(i)) } else { None };
+            if let Some(from) = since[k].filter(|from| i + 1 - from >= *long) {
+                change = Some(from);
+                break;
+            }
+        }
+        if let Some(from) = change {
+            let mut all: Vec<f32> = heads[from..=i].iter().map(|p| p.y - tall).collect();
+            floor = median(&mut all);
+            out[from..i].fill(floor);
+            since = [None; 2];
+        }
+        out[i] = floor;
+    }
+    out
+}
+
 /// The floor below each photo. Of all surfaces below the head it takes those that somebody can have walked on one after
 /// the other, so a table that the head was above does not count.
 fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
@@ -140,17 +171,29 @@ fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
             list
         })
         .collect();
-    let blind = columns.is_empty();
-    // The headset tracks from the floor, so the head at the start is the usual height above it, standing or sitting.
+    // The headset tracks from the floor, so the head at the start is the usual height above it, standing or sitting. Most
+    // recordings start sitting, though, so the height of the head above the lowest surface that was measured counts as
+    // well, and the larger one is the usual height. It is not taken from 0, since the head is high upstairs.
     let mut start: Vec<f32> = heads.iter().take(10).map(|p| p.y).collect();
-    let tall = median(&mut start).clamp(0.8, 2.0);
-    // The headset tracks from the floor, so the recording begins at 0: it is a candidate, at no weight, wherever the head
-    // allows it close to the first photo that has a measurement. Somebody who sits at a desk has no floor in view.
+    let mut above: Vec<f32> = measured.iter().zip(&heads).filter_map(|(l, p)| Some(p.y - l.first()?.0)).collect();
+    if above.is_empty() {
+        above = heads.iter().map(|p| p.y).collect();
+    }
+    above.sort_by(f32::total_cmp);
+    let tall = median(&mut start).max(above[above.len() * 3 / 4]).clamp(0.8, 2.0);
+    if columns.is_empty() {
+        return without_depth(&heads, tall);
+    }
+    // The recording begins at the floor the headset tracks from, so 0 is a candidate close to the first photo that has a
+    // measurement; somebody who sits at a desk sees no floor. If a floor was measured within `ZERO` of 0, the tracking is
+    // off by that much and the measured height is the candidate instead, so that there is no step between them.
     if let Some(first) = (0..heads.len()).find(|i| !measured[*i].is_empty()) {
-        for i in 0..heads.len() {
-            let near = sideways(heads[i], heads[first]) < 0.8 && HEAD.contains(&heads[i].y);
-            if near && measured[i].iter().all(|m| m.0.abs() > 0.06) {
-                measured[i].push((0.0, 1.0));
+        let close: Vec<usize> = (0..heads.len()).filter(|i| sideways(heads[*i], heads[first]) < 0.8).collect();
+        let mut near: Vec<f32> = close.iter().flat_map(|i| &measured[*i]).map(|m| m.0).filter(|y| y.abs() < ZERO).collect();
+        let zero = if near.is_empty() { 0.0 } else { median(&mut near) };
+        for i in close.into_iter().filter(|i| HEAD.contains(&(heads[*i].y - zero))) {
+            if measured[i].iter().all(|m| (m.0 - zero).abs() > 0.06) {
+                measured[i].push((zero, 1.0));
             }
         }
     }
@@ -207,13 +250,10 @@ fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
         let b = known.iter().copied().find(|j| *j > i);
         out[i] = match (a, b) {
             (Some(j), Some(k)) if k - i < 20 => out[j] + (out[k] - out[j]) / (k - j) as f32 * (i - j) as f32,
-            // Sitting down or crouching does not move the floor. Without depth maps nothing says where it is, so it is
-            // 0 at the start, as long as the head agrees.
+            // Sitting down or crouching does not move the floor.
             _ => {
                 let kept = a.map_or(0.0, |j| out[j]);
-                let agrees =
-                    if blind { kept == 0.0 && (heads[i].y - tall).abs() < 0.15 } else { HEAD.contains(&(heads[i].y - kept)) };
-                if agrees { kept } else { heads[i].y - tall }
+                if HEAD.contains(&(heads[i].y - kept)) { kept } else { heads[i].y - tall }
             }
         };
     }

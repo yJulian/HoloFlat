@@ -67,9 +67,23 @@ fn trace(blocks: &[Block], o: Vec3, d: Vec3) -> (f32, Vec3) {
 }
 
 pub fn write(dir: &Path, frames: u32) -> Result<()> {
+    write_room(dir, frames, "Demo room", |i, a| {
+        (Vec3::new(0.7 * a.cos(), 1.6, 0.6 * a.sin()), [-0.65f32, 0.0, 0.5][i as usize % 3])
+    })
+}
+
+/// Somebody who sits at the table the whole time and looks down at it, so that the floor is hardly in the pictures.
+pub fn write_desk(dir: &Path, frames: u32) -> Result<()> {
+    write_room(dir, frames, "Demo desk", |_, a| {
+        (Vec3::new(1.85 + 0.05 * a.sin(), 1.25, -0.3 + 0.05 * a.cos()), -0.9 + 0.2 * (a * 3.0).sin())
+    })
+}
+
+/// The head and the pitch of the camera at photo `i`, where `a` is the share of the way round, in radians.
+fn write_room(dir: &Path, frames: u32, title: &str, place: impl Fn(u32, f32) -> (Vec3, f32)) -> Result<()> {
     std::fs::create_dir_all(dir.join("images"))?;
     std::fs::create_dir_all(dir.join("depth"))?;
-    let session = Session { version: 1, title: "Demo room".into(), kind: Kind::Room };
+    let session = Session { version: 1, title: title.into(), kind: Kind::Room };
     std::fs::write(dir.join("session.json"), serde_json::to_vec_pretty(&session)?)?;
     let mut index = std::io::BufWriter::new(std::fs::File::create(dir.join("frames.jsonl"))?);
     let blocks = furniture();
@@ -79,8 +93,7 @@ pub fn write(dir: &Path, frames: u32) -> Result<()> {
 
     for i in 0..frames {
         let a = i as f32 / frames as f32 * std::f32::consts::TAU;
-        let head = Vec3::new(0.7 * a.cos(), 1.6, 0.6 * a.sin());
-        let pitch = [-0.65f32, 0.0, 0.5][i as usize % 3];
+        let (head, pitch) = place(i, a);
         let rot = Quat::from_euler(EulerRot::YXZ, a * 3.0, pitch, 0.0);
         let t_ns = i as i64 * 300_000_000;
         // Camera and depth sensor sit at different places on the headset.

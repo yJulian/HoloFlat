@@ -148,6 +148,18 @@ fn the_flat_floor_stays_exactly_zero_with_the_depth_maps_of_the_rough_room() {
 }
 
 #[test]
+fn a_desk_is_no_floor_for_somebody_who_sits_there() {
+    let t = Temp::new("desk");
+    let dir = t.0.join("desk");
+    holo_pc::demo::write_desk(&dir, 24).unwrap();
+    let rec = Recording::load(&dir).unwrap();
+    assert!(!rec.depths.is_empty());
+    // The table top is 0.75 m high, and below the head all the time.
+    let (cells, spawn) = holo_pc::floor::walkable(&rec, 0.25);
+    assert!(!cells.is_empty() && cells.iter().all(|c| c[1] == 0.0) && spawn.position[1] == 0.0, "{cells:?}");
+}
+
+#[test]
 fn without_depth_maps_the_head_tells_the_floor() {
     let t = Temp::new("stairs-blind");
     let (mut rec, way) = stairs(&t);

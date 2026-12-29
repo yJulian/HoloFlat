@@ -20,8 +20,8 @@ const HEAD: Range<f32> = 0.4..2.1;
 const APART: f32 = 0.9;
 /// Climbing without a penalty, in metres of height for each metre walked.
 const SLOPE: f32 = 1.0;
-/// Head above the floor if nothing was measured.
-const USUAL: f32 = 1.5;
+/// Cost of each metre by which the first measured floor is away from 0.
+const START: f32 = 2.0;
 
 fn column(v: f32) -> i32 {
     (v / COLUMN).floor() as i32
@@ -140,25 +140,34 @@ fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
             list
         })
         .collect();
-    // Without depth maps the head and its usual height are all there is: how high it was when the recording began.
+    let blind = columns.is_empty();
+    // The headset tracks from the floor, so the head at the start is the usual height above it, standing or sitting.
     let mut start: Vec<f32> = heads.iter().take(10).map(|p| p.y).collect();
-    let usual = if columns.is_empty() { median(&mut start).clamp(1.2, 2.0) } else { USUAL };
+    let tall = median(&mut start).clamp(0.8, 2.0);
+    // The headset tracks from the floor, so the recording begins at 0: it is a candidate, at no weight, wherever the head
+    // allows it close to the first photo that has a measurement. Somebody who sits at a desk has no floor in view.
+    if let Some(first) = (0..heads.len()).find(|i| !measured[*i].is_empty()) {
+        for i in 0..heads.len() {
+            let near = sideways(heads[i], heads[first]) < 0.8 && HEAD.contains(&heads[i].y);
+            if near && measured[i].iter().all(|m| m.0.abs() > 0.06) {
+                measured[i].push((0.0, 1.0));
+            }
+        }
+    }
     // Where only a table was measured below the head, the floor from close by on the way counts as well, at no weight.
-    let before = measured.clone();
+    let spread = measured.clone();
     for i in 0..measured.len() {
-        for j in i.saturating_sub(40)..(i + 41).min(before.len()) {
+        for j in i.saturating_sub(40)..(i + 41).min(spread.len()) {
             if sideways(heads[i], heads[j]) > 0.8 {
                 continue;
             }
-            for l in &before[j] {
+            for l in &spread[j] {
                 if HEAD.contains(&(heads[i].y - l.0)) && measured[i].iter().all(|m| (m.0 - l.0).abs() > 0.06) {
                     measured[i].push((l.0, 0.0));
                 }
             }
         }
     }
-    let mut tall: Vec<f32> = before.iter().zip(&heads).filter_map(|(l, p)| Some(p.y - l.first()?.0)).collect();
-    let tall = if tall.is_empty() { usual } else { median(&mut tall) };
 
     // The cheapest way through all photos that have a measurement: a surface with much weight and at the usual height
     // below the head costs little, a jump higher than somebody can climb costs a lot.
@@ -169,7 +178,7 @@ fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
         let row = measured[i]
             .iter()
             .map(|l| {
-                let Some(&j) = n.checked_sub(1).map(|n| &known[n]) else { return (own(l), 0) };
+                let Some(&j) = n.checked_sub(1).map(|n| &known[n]) else { return (own(l) + START * l.0.abs(), 0) };
                 let walked = sideways(heads[i], heads[j]);
                 let from = measured[j].iter().zip(&cost[n - 1]).enumerate().map(|(k, (m, c))| {
                     let rise = (l.0 - m.0).abs();
@@ -198,7 +207,14 @@ fn under_photos(rec: &Recording, columns: &Columns) -> Vec<f32> {
         let b = known.iter().copied().find(|j| *j > i);
         out[i] = match (a, b) {
             (Some(j), Some(k)) if k - i < 20 => out[j] + (out[k] - out[j]) / (k - j) as f32 * (i - j) as f32,
-            _ => heads[i].y - tall,
+            // Sitting down or crouching does not move the floor. Without depth maps nothing says where it is, so it is
+            // 0 at the start, as long as the head agrees.
+            _ => {
+                let kept = a.map_or(0.0, |j| out[j]);
+                let agrees =
+                    if blind { kept == 0.0 && (heads[i].y - tall).abs() < 0.15 } else { HEAD.contains(&(heads[i].y - kept)) };
+                if agrees { kept } else { heads[i].y - tall }
+            }
         };
     }
     // One wrong photo among its neighbours makes no step.

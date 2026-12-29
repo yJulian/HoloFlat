@@ -13,7 +13,8 @@ const STILL := 0.15 # metres per second; a head is never quite still, also when 
 const REAL := 0.12 # metres that the head has to go along with the floor of the scan until the stairs are real for certain
 const TOGETHER := 2.0 # seconds in which the two are compared
 const HEAL := 0.2 # metres per second by which a wrong count comes right
-const STANDING := Vector2(0.9, 2.1) # where the head of somebody is who stands on the real floor
+const UPRIGHT := 0.15 # a head this close to its usual height above the real floor is above that floor
+const UPSTAIRS := 1.2 # metres above its usual height; no way of sitting or standing explains that
 
 var climbed := 0.0 # how far somebody went up on real stairs, so the feet are that much above the play space
 
@@ -212,7 +213,8 @@ func is_climbing(floor_: float, head: float, walked: float, delta: float) -> boo
 		if climbed == 0.0:
 			_tall = head if is_nan(_tall) else lerpf(_tall, head, minf(delta / 5.0, 1.0))
 		else: # the floor plan is not exact, and a head is not always above its feet
-			climbed = move_toward(climbed, head - _tall, HEAL * delta)
+			if head - _tall - climbed > -RISER: # otherwise somebody crouches
+				climbed = move_toward(climbed, head - _tall, HEAL * delta)
 			if absf(climbed) < DEAD and absf(head - _tall) < DEAD:
 				climbed = 0.0
 	var now := Vector3(0.0 if _steps.is_empty() else _steps[-1].x + delta, floor_, head)
@@ -228,12 +230,15 @@ func is_climbing(floor_: float, head: float, walked: float, delta: float) -> boo
 	return true
 
 
-## After a jump, or when nobody knows the floor for a while, there is nothing to compare with. Somebody whose head is where it
-## is when standing on the real floor is back on it.
+## After a jump, or while the floor is not followed, there is nothing to compare with. Then only the head tells how far up
+## somebody is on real stairs.
 func forget(head: float) -> void:
 	_steps.clear()
-	if head > STANDING.x and head < STANDING.y:
+	var up := head - _tall # NAN before the first step
+	if absf(up) < UPRIGHT:
 		climbed = 0.0
+	elif absf(up - climbed) > CLIMB and (climbed != 0.0 or up > UPSTAIRS or head < 0.0):
+		climbed = up
 
 
 ## How far the floor under the feet moves when somebody walked `walked` metres sideways in `delta` seconds and the floor

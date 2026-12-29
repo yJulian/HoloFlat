@@ -30,10 +30,12 @@ const MOST_DOORS: usize = 5000;
 const WAITING: usize = 512;
 const REALM: &str = "holoflat";
 /// Requests in a second without the right password: from one house and from everybody together. The library remembers each
-/// for an hour, so they have to be few, and one stranger must not use them up for all. Everybody's first one is like that.
+/// for an hour, so they have to be few, and one stranger must not use them up for all. Everybody's first one is like that, so
+/// somebody with many addresses, or with forged ones, can still keep new ones out.
 const STRANGERS: (u32, u32) = (20, 100);
-/// The same with the right password. Strangers cannot get in their way, so a running meeting goes on whatever they send.
-const GUESTS: (u32, u32) = (200, 1000);
+/// The same with the right password, which only those have who were let into a meeting. Strangers cannot get in their way, so
+/// a running meeting goes on whatever they send.
+const GUESTS: (u32, u32) = (100, 300);
 const BINDING: u16 = 0x0001;
 
 #[derive(Serialize)]
@@ -101,14 +103,14 @@ impl Keys {
         base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
     }
 
-    /// Whether somebody with a password from here made this request. It may be too old, as those who are connected stay so.
-    fn signed(&self, packet: &[u8]) -> bool {
+    /// Whether somebody with a password from here made this request.
+    fn signed(&self, packet: &[u8], from: SocketAddr) -> bool {
         let mut m = Message::new();
         if m.unmarshal_binary(packet).is_err() {
             return false;
         }
         let Ok(name) = Username::get_from_as(&m, ATTR_USERNAME) else { return false };
-        MessageIntegrity(generate_auth_key(&name.text, REALM, &self.password(&name.text))).check(&mut m).is_ok()
+        self.auth_handle(&name.text, REALM, from).is_ok_and(|key| MessageIntegrity(key).check(&mut m).is_ok())
     }
 }
 
@@ -159,10 +161,10 @@ impl Count {
     }
 }
 
-/// With IPv6 a house has 2^64 addresses.
+/// With IPv6 a house usually has 2^72 addresses.
 fn house(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
-        IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
+        IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 72 << 72).into()),
         a => a,
     }
 }
@@ -175,7 +177,7 @@ fn is_request(packet: &[u8]) -> bool {
 
 impl Outside {
     fn may_ask(&self, packet: &[u8], from: SocketAddr) -> bool {
-        let guest = self.keys.signed(packet);
+        let guest = self.keys.signed(packet, from);
         let mut asked = self.asked.lock().unwrap();
         if asked.since.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             *asked = Asked { since: Some(Instant::now()), ..Default::default() };
@@ -350,7 +352,7 @@ mod tests {
         assert_eq!((3..1000).filter(|i| count.one_more(at(*i), (20, 100))).count(), 79);
         assert!(count.each.len() <= 100, "and nobody fills the memory");
         let of = |s: &str| house(s.parse().unwrap());
-        assert!(of("2001:db8::1") == of("2001:db8::ffff:1") && of("2001:db8::1") != of("2001:db8:0:1::1"));
+        assert!(of("2001:db8::1") == of("2001:db8:0:ff::1") && of("2001:db8::1") != of("2001:db8:0:100::1"));
         assert_eq!(of("::ffff:203.0.113.7"), of("203.0.113.7"));
     }
 }

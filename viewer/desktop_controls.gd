@@ -357,7 +357,8 @@ func _place_for(line: Array, far: float) -> Variant:
 		return null
 	# Something is in the way: go next to it.
 	var p: Vector3 = line[0] + line[1] * maxf(far - 0.6, 0.0)
-	return teleport.nearest(Vector3(p.x, teleport.level_at(p), p.z), REACH) # it may be high up on a wall
+	var beside: Variant = teleport.nearest(p, REACH)
+	return beside if beside != null else teleport.nearest(Vector3(p.x, teleport.level_at(p), p.z), REACH) # high up on a wall
 
 
 ## Splats above this height hide the room from outside, also on the way back into it.

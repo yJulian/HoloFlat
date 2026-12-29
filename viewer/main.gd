@@ -1372,7 +1372,7 @@ func _follow_floor(delta: float) -> void:
 	if cloud and not ui.is_open() and not passthrough and walked <= 0.5 and choices.of("follow_floor"):
 		below = teleport.follow(camera.global_position, feet)
 	if is_nan(below):
-		teleport.forget(NAN)
+		teleport.forget(camera.position.y)
 	elif not teleport.is_climbing(below, camera.position.y, walked, delta):
 		feet = origin.global_position.y + teleport.climbed
 		origin.global_position.y += Teleport.lift(below - feet, walked, delta)

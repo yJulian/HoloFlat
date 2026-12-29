@@ -339,7 +339,7 @@ func real_stairs() -> void:
 				var head := 1.6 + 0.02 * sin(i / 72.0 * TAU * 1.8) + (there if real else 0.0)
 				var below := t.follow(Vector3(x, feet + head, 0.5), feet + t.climbed)
 				if is_nan(below):
-					t.forget(NAN)
+					t.forget(head)
 				elif not t.is_climbing(below, head, 1.0 / 144.0, 1.0 / 72.0):
 					feet += Teleport.lift(below - feet - t.climbed, 1.0 / 144.0, 1.0 / 72.0)
 				worst = maxf(worst, absf(feet + head - there - 1.6))
@@ -351,6 +351,29 @@ func real_stairs() -> void:
 	for i in 144:
 		t.is_climbing(0.0, 1.6 - 0.5 * minf(i / 72.0, 1.0), 0.005, 1.0 / 72.0)
 	check(t.climbed == 0.0, "walking: sitting down is not a stair")
+	# Upstairs in the place itself. The first steps on the ground tell how tall somebody is.
+	var upstairs := func(by: float) -> Teleport:
+		var u := plan(strip(0, 4, func(_x: int) -> float: return 0.0))
+		for i in 72:
+			u.is_climbing(0.0, 1.6, 0.01, 1.0 / 72.0)
+		for i in 144:
+			u.is_climbing(by * i / 143.0, 1.6 + by * i / 143.0, 0.01, 1.0 / 72.0)
+		return u
+	var u: Teleport = upstairs.call(2.7)
+	check(absf(u.climbed - 2.7) < 0.15, "walking: upstairs %.2f m" % u.climbed)
+	for i in 216:
+		u.is_climbing(2.7, 3.7, 0.01, 1.0 / 72.0)
+	check(absf(u.climbed - 2.7) < 0.15, "walking: and still there when crouching: %.2f m" % u.climbed)
+	u.forget(1.62)
+	check(u.climbed == 0.0, "walking: back on the ground after going down with the menu open")
+	u.forget(4.3)
+	check(absf(u.climbed - 2.7) < 0.01, "walking: and up again")
+	u = upstairs.call(0.5)
+	u.forget(2.1)
+	check(absf(u.climbed - 0.5) < 0.15, "walking: a jump from the third step keeps the height of the eyes: %.2f m" % u.climbed)
+	u = upstairs.call(0.0)
+	u.forget(1.1)
+	check(u.climbed == 0.0, "walking: a jump while sitting changes nothing")
 
 
 ## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.

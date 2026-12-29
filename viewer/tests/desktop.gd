@@ -213,6 +213,15 @@ func going() -> void:
 	var ground: Vector3 = controls._place_for(controls.sight(middle()), INF if not free else 100.0)
 	var wall: Variant = controls._place_for([ground + Vector3(-2.0, 3.5, 0.0), Vector3.RIGHT], 2.6)
 	check(wall != null and wall.distance_to(ground) < 0.3, "a click high up on a wall goes to the floor below it")
+	# A gallery that ends 0.6 m before the wall, with ground floor below the wall.
+	var plan: Dictionary = controls.file.manifest.duplicate()
+	plan.walkable = [[0.125, 2.7, 0.125], [0.875, 0.0, 0.125], [0.125, 0.0, 0.125]]
+	var kept := controls.teleport
+	controls.teleport = Teleport.new()
+	controls.teleport.setup(plan)
+	wall = controls._place_for([Vector3(-1.0, 3.5, 0.125), Vector3.RIGHT], 2.475)
+	check(wall != null and is_equal_approx(wall.y, 2.7), "and beside a gallery it stays on it")
+	controls.teleport = kept
 	await wait(0.3) # the ring follows a little later
 	await until(func() -> bool: return controls._marker.visible, 2.0)
 	check(controls._marker.visible, "a ring shows where a click goes")

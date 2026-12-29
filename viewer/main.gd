@@ -9,14 +9,12 @@ extends Node3D
 ## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
 ## Everything that only the PC has is in desktop.gd.
 
-const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PC_CODE := 6 # digits of a meeting over the PC
-const DIRECT_CODE := 9 # and over the internet
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
 var teleport := Teleport.new()
@@ -34,9 +32,12 @@ var aiming := false
 var pinching: XRController3D # a bare hand that aims
 var _pinch_time := 0.0
 var turned := false
+var _head := Vector2.ZERO # where the head was in the play space, last frame
 var shot_path := ""
 var shot_look := Vector2.ZERO
 var desktop: Desktop # only on the PC
+var choices: Settings # only on the headset
+var detail: Detail # only in the room
 var link := PcLink.new()
 var recorder := Recorder.new()
 var live := LiveUpload.new()
@@ -50,6 +51,10 @@ var _path := "" # of that scan
 var _meeting_page := -1 # the menu that shows who is there
 var _door_page := -1 # the one that asks whether somebody may come in
 var _loading: Thread
+var _exchanging: Thread # loads other splats for the scan that is open
+var _reading: HoloFile # by one of the two
+var _changing := false # until these can be seen
+var _detail_page := -1 # the page where one chooses how many
 var _boundary: Object
 var _boundary_retry := 0.0
 var _scan_origin := Transform3D.IDENTITY
@@ -114,6 +119,8 @@ func _ready() -> void:
 			_boundary.connect("openxr_meta_boundary_visibility_changed", func(on: bool) -> void:
 				print("HoloFlat boundary visible: %s" % on))
 	if in_vr or in_window:
+		choices = Settings.new("user://headset.cfg")
+		choices.changed.connect(func(_name: String) -> void: choices.save())
 		ui = QuestUi.new(in_window)
 		add_child(ui)
 		ui.section_chosen.connect(show_section)
@@ -122,6 +129,9 @@ func _ready() -> void:
 		if quest.has_java_method("canShowStereo") and quest.canShowStereo():
 			ui.window_stereo = quest
 	if in_vr:
+		detail = Detail.new(choices)
+		add_child(detail)
+		detail.changed.connect(change_detail)
 		hud = Hud.new()
 		add_child(hud)
 		hands = Hands.new(headset)
@@ -173,7 +183,11 @@ func _ready() -> void:
 		recorder.process_mode = Node.PROCESS_MODE_DISABLED # only for the headset, and it would have every frame drawn again
 		desktop = Desktop.new()
 		add_child(desktop)
-		desktop.open_wanted.connect(open)
+		desktop.open_wanted.connect(func(path: String, stay: bool) -> void:
+			if stay:
+				change_detail()
+			else:
+				open(path))
 		desktop.setup(camera, teleport, scans, "" if shot_path != "" else settings)
 	if server != "" and meet != "" and ui == null:
 		_join_from_desktop(server.trim_suffix("/"), meet)
@@ -239,6 +253,7 @@ func _take_task() -> Dictionary:
 
 func carry_on(task: Dictionary) -> void:
 	link.read_settings() # the other side may have paired since
+	choices.read()
 	if task.get("url", "") != "":
 		link.url = task.url
 	match task.get("do", ""):
@@ -273,6 +288,7 @@ func show_section(name_: String) -> void:
 		"recordings": recordings_page()
 		"meet": meet_page()
 		"pc": pc_page()
+		"settings": settings_page()
 
 
 func show_message(text: String) -> void:
@@ -286,45 +302,125 @@ func show_message(text: String) -> void:
 		print(text)
 
 
-## `stay`: this scan is open already and only loaded again, so the camera stays where it is.
-func open(path: String, stay := false) -> void:
+func open(path: String) -> void:
 	if _loading or await switch_to(true, { "do": "open", "path": path }):
 		return
 	leave_meeting()
 	show_message("Loading the scan …")
+	var start := Time.get_ticks_msec()
 	var file := HoloFile.new()
+	var splats := SplatCloud.new()
+	_reading = file
 	_loading = Thread.new()
-	_loading.start(file.read.bind(path, desktop.budget() if desktop else BUDGET_HEADSET))
+	_loading.start(_read.bind(file, splats, path, desktop.budget() if desktop else detail.begin(HoloFile.about(path))))
 	while _loading.is_alive():
 		if desktop:
 			desktop.show_loading("Loading the scan", file.progress)
 		await get_tree().process_frame
 	_loading.wait_to_finish()
 	_loading = null
+	_reading = null # it is large
 	if file.error != "":
+		splats.free()
+		if cloud and detail:
+			detail.undo()
 		fail(file.error)
+		change_detail()
 		return
 	if cloud:
 		cloud.queue_free()
 	_path = path
-	cloud = SplatCloud.new()
+	cloud = splats
 	add_child(cloud)
 	cloud.setup(file)
 	teleport.setup(file.manifest)
 	(arc.mesh as ImmediateMesh).clear_surfaces()
 	if desktop:
-		desktop.show_scan(path, file, cloud, stay)
+		desktop.show_scan(path, file, cloud, false)
 	else:
-		var s: Dictionary = file.manifest.spawn
-		origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
-		stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
-		if file.manifest.kind == "object":
-			# Start in front of an object instead of inside it.
-			stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
+		to_start()
 		resume_scan()
-	print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
+	if desktop:
+		print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
+	else:
+		detail.tell(file, (Time.get_ticks_msec() - start) / 1000.0)
 	if shot_path != "":
 		take_shot()
+	change_detail() # somebody may have chosen another number meanwhile
+
+
+## On a thread.
+static func _read(file: HoloFile, splats: SplatCloud, path: String, budget: int) -> void:
+	file.read(path, budget)
+	if file.error == "":
+		splats.prepare(file)
+
+
+## After another number of splats was chosen for the scan that is open. The old ones stay until the new ones are loaded and
+## sorted, and nothing else changes: not the place, the view, the menu or the meeting.
+func change_detail() -> void:
+	if _changing: # it looks again when it is done
+		return
+	_changing = true
+	while cloud and not _loading and HoloFile.choose(cloud.manifest, _budget()) != cloud.version:
+		_show_detail()
+		if not await _exchange():
+			break
+	_changing = false
+	_show_detail()
+
+
+func _budget() -> int:
+	return desktop.budget() if desktop else detail.budget()
+
+
+## False if the file cannot be read any more.
+func _exchange() -> bool:
+	var start := Time.get_ticks_msec()
+	var old := cloud
+	var next := SplatCloud.new()
+	var file := HoloFile.new()
+	_reading = file
+	_exchanging = Thread.new()
+	_exchanging.start(_read.bind(file, next, _path, _budget()))
+	while _exchanging.is_alive():
+		file.stopped = _loading != null or cloud != old # another scan was opened
+		await get_tree().process_frame
+	_exchanging.wait_to_finish()
+	_exchanging = null
+	if _reading == file:
+		_reading = null
+	if file.error != "":
+		next.free()
+		if not file.stopped:
+			fail(file.error)
+		return file.stopped
+	next.visible = false
+	add_child(next)
+	next.setup(file)
+	while not next.has_order:
+		next.update_order(camera.global_position)
+		await get_tree().process_frame
+	if _loading or cloud != old:
+		next.queue_free()
+		return true
+	cloud = next
+	cloud.visible = not passthrough
+	old.queue_free()
+	if desktop:
+		desktop.show_scan(_path, file, cloud, true)
+	else:
+		detail.tell(file, (Time.get_ticks_msec() - start) / 1000.0)
+	return true
+
+
+## A thread must not outlive what it works on.
+func _exit_tree() -> void:
+	if _reading:
+		_reading.stopped = true
+	for t: Thread in [_loading, _exchanging]:
+		if t:
+			t.wait_to_finish()
 
 
 func fail(text: String) -> void:
@@ -392,18 +488,63 @@ func scan_menu() -> void:
 		how = "Pinch and hold to aim, let go to jump there.\nFor this menu, turn your left palm to your face and pinch."
 	ui.show_message("Scan", how, [
 		["Back to the scan", resume_scan],
+		["Back to the start", func() -> void:
+			to_start()
+			resume_scan()],
 		["Meet here", _open_meeting],
+		["Settings", detail_page],
 		["Other scans", switch_to.bind(false, { "do": "scans" })],
 		["Close", switch_to.bind(false)]], resume_scan, "cube")
 	ui.select("")
 	ui.open(camera.global_transform)
 
 
+# --- settings
+
+
+func settings_page() -> void:
+	_detail_page = _show_settings()
+
+
+## The same from the menu of the scan.
+func detail_page() -> void:
+	set_passthrough(true)
+	_detail_page = _show_settings(scan_menu)
+	ui.select("")
+	ui.open(camera.global_transform)
+
+
+func _show_settings(back := Callable()) -> int:
+	return ui.show_settings(choices.of("headset_splats"), choices.of("follow_floor"), _about_detail(), _choose_splats,
+			func(on: bool) -> void: choices.put("follow_floor", on), back)
+
+
+## Automatic starts afresh each time it is chosen. Perhaps something else slowed the headset down the last time.
+func _choose_splats(n: int) -> void:
+	if n < 0:
+		choices.put("automatic", {})
+	choices.put("headset_splats", n)
+
+
+func _about_detail() -> String:
+	if cloud == null:
+		return ""
+	if _changing:
+		return "The scan gets other splats, one moment"
+	return "%s of the %s splats of this scan are shown" % [QuestUi.with_commas(roundi(cloud.version.count * cloud.version.share)),
+			QuestUi.with_commas(int(cloud.manifest.splat_count))]
+
+
+func _show_detail() -> void:
+	if ui and ui.is_open() and ui.page == _detail_page:
+		ui.tell_detail(_about_detail())
+
+
 # --- meetings
 
 
 func meet_page() -> void:
-	var others := [["Meeting server", server_page.bind(meet_page, meet_page)]] if DirectMeeting.is_possible() else []
+	var others := _to_server(meet_page, meet_page) if DirectMeeting.is_possible() else []
 	ui.show_meet(Meeting.me(), Meeting.COLORS, func(c: Color) -> void: Meeting.set_me("color", c), name_page, join_page, others)
 
 
@@ -414,22 +555,22 @@ func name_page() -> void:
 
 
 func join_page() -> void:
-	var direct := DirectMeeting.is_possible()
-	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", DIRECT_CODE if direct else PC_CODE, false, "Join",
-			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == DIRECT_CODE, _join, meet_page)
+	var direct := DirectMeeting.code_length() if DirectMeeting.is_possible() else PC_CODE
+	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", maxi(direct, PC_CODE), false, "Join",
+			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == direct, _join, meet_page)
 
 
 ## The length of the code tells which way it is. Whoever has one needs no pairing.
 func _join(code: String) -> void:
-	if code.length() == DIRECT_CODE:
-		_knock(code)
-	else:
+	if code.length() == PC_CODE:
 		with_pc(_join_now.bind(code), Callable(), false)
+	else:
+		_knock(code)
 
 
 ## Over the internet. The scan is fetched here, and the room then takes the place in the meeting over.
 func _knock(code: String) -> void:
-	if Meeting.setting("server", "") == "":
+	if DirectMeeting.server() == "":
 		server_page(_knock.bind(code), join_page)
 		return
 	var page := ui.show_progress("Join a meeting", "Connecting to the meeting server", [["Cancel", meet_page]])
@@ -443,35 +584,39 @@ func _knock(code: String) -> void:
 	way.fetched.connect(func(path: String) -> void: end.path = path)
 	way.over.connect(func(why: String) -> void: end.why = why)
 	add_child(way)
-	way.knock(Meeting.setting("server", ""), code, Meeting.me())
+	way.knock(DirectMeeting.server(), code, Meeting.me())
 	while page == ui.page and end.path == "" and end.why == "":
 		await get_tree().process_frame
 	if page != ui.page:
 		way.leave()
 	elif end.why != "":
 		way.queue_free()
-		ui.show_message("Not joined", end.why, [["Enter again", join_page],
-				["Meeting server", server_page.bind(_knock.bind(code), join_page)]], meet_page, "people")
+		ui.show_message("Not joined", end.why, [["Enter again", join_page]] + _to_server(_knock.bind(code), join_page), meet_page, "people")
 	else:
 		var invitation := way.hand_over()
 		way.queue_free()
 		_meet(end.path, invitation)
 
 
+## The button for the page below, unless the app only knows its own server.
+func _to_server(then: Callable, back: Callable) -> Array:
+	return [] if DirectMeeting.has_own_server() else [["Meeting server", server_page.bind(then, back)]]
+
+
 ## Where people find each other over the internet. Everybody types it in once.
 func server_page(then: Callable, back: Callable) -> void:
-	ui.show_letters("Meeting server", "The address that all of you use, for example meet.example.org.", Meeting.setting("server", ""), 50, "Next",
+	ui.show_letters("Meeting server", "The address that all of you use, for example meet.example.org.", DirectMeeting.server(), 50, "Next",
 			func(t: String) -> void:
 				if t == "":
 					return
-				if t != Meeting.setting("server", ""):
+				if t != DirectMeeting.server():
 					Meeting.set_me("password", null)
 				Meeting.set_me("server", t)
 				then.call(), back, true)
 
 
 func password_page(then: Callable, back: Callable) -> void:
-	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % Meeting.setting("server", ""), "", 40, "Next",
+	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % DirectMeeting.server(), "", 40, "Next",
 			func(t: String) -> void:
 				Meeting.set_me("password", t)
 				then.call(), back, true, true)
@@ -527,12 +672,13 @@ func _open_meeting() -> void:
 
 
 func _open_direct() -> void:
-	if Meeting.setting("server", "") == "":
+	var server := DirectMeeting.server()
+	if server == "":
 		server_page(_open_direct, _open_meeting)
-	elif Meeting.setting("password", null) == null:
+	elif Meeting.setting("password", null) == null and not DirectMeeting.has_own_server():
 		password_page(_open_direct, _open_meeting)
 	else:
-		_enter({ "server": Meeting.setting("server", "") })
+		_enter({ "server": server })
 		scan_menu()
 
 
@@ -583,9 +729,12 @@ func _on_meeting_over(why: String) -> void:
 		desktop.ui.tell(why)
 	elif never_open:
 		set_passthrough(true)
-		ui.show_message("No meeting", why, [["Try again", _open_direct], ["Change the server", func() -> void:
-			Meeting.set_me("password", null)
-			server_page(_open_direct, scan_menu)]], scan_menu, "people")
+		var ways := [["Try again", _open_direct]]
+		if not DirectMeeting.has_own_server():
+			ways.push_back(["Change the server", func() -> void:
+				Meeting.set_me("password", null)
+				server_page(_open_direct, scan_menu)])
+		ui.show_message("No meeting", why, ways, scan_menu, "people")
 		ui.open(camera.global_transform)
 	else:
 		notice(why)
@@ -657,7 +806,9 @@ func _show_meeting() -> void:
 	var sound := "The others cannot hear you, because the app may not use the microphone."
 	if voice.can_hear():
 		sound = "Your microphone is off." if voice.muted else "The others can hear you."
-	var buttons := [["Back to the scan", resume_scan]]
+	var buttons := [["Back to the scan", resume_scan], ["Back to the start", func() -> void:
+		to_start()
+		resume_scan()], ["Settings", detail_page]]
 	if voice.can_hear():
 		buttons.push_back(["Speak again" if voice.muted else "Mute me", func() -> void:
 			voice.muted = not voice.muted
@@ -914,6 +1065,9 @@ func set_passthrough(on: bool) -> void:
 	var xr := XRServer.find_interface("OpenXR")
 	if xr and xr.is_initialized():
 		xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+		# Coarser towards the edges of the view, where the lenses are not sharp either. Low keeps the text of the menus sharp.
+		# Never 0, because Godot prepares its images for this only if it is on while it makes them.
+		(xr as OpenXRInterface).foveation_level = 1 if on else 3
 	get_viewport().transparent_bg = on
 	if cloud:
 		cloud.visible = not on
@@ -1080,10 +1234,22 @@ func _compute_now(folder: String) -> void:
 		open(path)
 
 
+## Puts the person where the scan starts, in front of it if it is an object.
+func to_start() -> void:
+	var scan := cloud.manifest
+	var s: Dictionary = scan.spawn
+	origin.rotation.y = 0.0 if scan.kind == "object" else float(s.yaw)
+	stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
+	if scan.kind == "object":
+		# Start in front of an object instead of inside it.
+		stand_at(Vector3(origin.position.x, s.position[1], origin.position.z + scan.max[2] - s.position[2] + 1.0))
+
+
 ## Puts the person's head, not the play space centre, above the target.
 func stand_at(p: Vector3) -> void:
 	var offset := camera.global_position - origin.global_position
-	origin.global_position = Vector3(p.x - offset.x, p.y, p.z - offset.z)
+	teleport.forget(camera.position.y)
+	origin.global_position = Vector3(p.x - offset.x, p.y - teleport.climbed, p.z - offset.z)
 
 
 func turn(angle: float) -> void:
@@ -1098,6 +1264,8 @@ func _process(delta: float) -> void:
 	if in_vr:
 		_hide_boundary(delta)
 		_vr_controls(delta)
+		_follow_floor(delta)
+		detail.update(cloud if not (passthrough or ui.is_open() or _loading or _changing) else null)
 		if recorder.running and not ui.is_open():
 			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:
@@ -1191,6 +1359,23 @@ func _vr_controls(delta: float) -> void:
 		turn(-signf(stick.x) * PI / 4.0)
 	elif absf(stick.x) < 0.3:
 		turned = false
+
+
+## While the head walks sideways, the floor of the scan pulls the play space up or down, as far as the way goes.
+func _follow_floor(delta: float) -> void:
+	var now := Vector2(camera.position.x, camera.position.z)
+	var walked := now.distance_to(_head)
+	_head = now
+	var below := NAN
+	var feet := origin.global_position.y + teleport.climbed
+	# More than half a metre in one frame is the tracking, not a step.
+	if cloud and not ui.is_open() and not passthrough and walked <= 0.5 and choices.of("follow_floor"):
+		below = teleport.follow(camera.global_position, feet)
+	if is_nan(below):
+		teleport.forget(camera.position.y)
+	elif not teleport.is_climbing(below, camera.position.y, walked, delta):
+		feet = origin.global_position.y + teleport.climbed
+		origin.global_position.y += Teleport.lift(below - feet, walked, delta)
 
 
 func draw_arc_line(t: Dictionary) -> void:

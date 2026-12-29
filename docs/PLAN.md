@@ -12,7 +12,7 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 | F3 | Movement is checked when the photo is requested, not when it is exposed. | `recorder.gd` |
 | F4 | The pose is taken for the start of the exposure, not its middle. | `recorder.gd` `_on_image` |
 | F5 | Brush adds splats until step 15,000, which is also the last step. Nothing is left to refine them. (Measured: matters only beyond 200,000 splats.) | `backends/brush.toml` |
-| F6 | The headset draws at most 200,000 splats. A scan with 300,000 loses a third there, chosen by size and opacity only. More splats alone would make the headset picture worse. | `main.gd` `BUDGET_HEADSET` |
+| F6 | The headset draws at most 200,000 splats. A scan with 300,000 loses a third there, chosen by size and opacity only. More splats alone would make the headset picture worse. (Since 6n it chooses among merged levels.) | `holo_file.gd` `choose` |
 | F7 | Exposure and white balance change from photo to photo, and Brush cannot compensate for that. | - |
 | F8 | Horizon OS v209 offers 1728x1728 photos and the exposure time of each photo. | Meta docs |
 | F9 | Depth maps cannot see sideways slipping along bare walls. Only the photos can. | `align.rs`, removed since (6h) |
@@ -332,9 +332,109 @@ Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatar
 - [x] The meeting point on Cloudflare (`cloudflare/worker.js`), and the same for an own server (`crates/holo-meet`,
       `packaging/meet`). One test for both
 - [x] `viewer/tests/direct.gd`: three people, broken connections, and all of it over a TURN server (coturn)
-- [ ] On two headsets in two networks, on a deployed Worker, with the TURN server of Cloudflare
+- [x] A deployed Worker, tested from the PC
+- [x] The own server as one container with one port: the relay is part of `crates/holo-meet` now, coturn is not needed any more
+- [x] A key for one server and one app (`holo-meet new-key`): encrypted without a domain, and no other app gets in
+- [ ] On two headsets in two networks, with the TURN server of Cloudflare, with the container on a rented server
 - [ ] Networks without UDP: the library knows TURN only over UDP
 - [ ] The viewer for the PC over the internet: it is one file, and the plugin would have to lie beside it
+
+### 6n. Drawing on the headset, floor and teleport (steps 1, 3 and 4 built on 2026-12-29)
+Wanted: more splats on the headset, with a choice as on the PC; near things in more detail than distant ones; the right floor
+height on stairs; a way down from a higher place. Nothing of this was tried on a headset yet. "Artificial" is a made-up stair.
+Steps 5 and 6 wait for the measurements of step 2.
+
+**Causes**
+- Floor: `Recording::walkable` guesses whole storeys (0, 2.7, 5.4 m) from the height of the head, and knows nothing below 0. On
+  the artificial stairs 59.6% of the way is off by more than 10 cm, up to 1.33 m
+- Teleport: `Teleport.aim` ends at the first level it crosses, also where nobody may stand. From above that is always the own one
+- Height while walking: the origin changes only with a jump, so really walking up the stairs leaves it wrong
+- Splats: `HoloFile.read` takes `lite` for every budget below the full count. With a million splats, 500,000 chosen shows
+  200,000, on the PC as well. Simply thinning the full scan instead is no way out, that costs more than it brings (see Results, F6)
+
+**Step 1: small fixes in the app**
+- [x] `teleport.gd` `aim`: fly on if standing there is not allowed. Helps scans that exist already, but only a little: 82 of 2,520
+      artificial arcs from above land below, before 0
+- [x] "Back to the start" in `scan_menu` and `_show_meeting`
+- [x] Quads of 2.24 instead of 2.8 sigma in `splat.gdshader`: 36% less to fill, 46 to 48 dB the same picture
+- [x] Foveation, `xr/openxr/foveation_level` and dynamic. It is off without these
+- [x] Frame rate, sorting and loading time in the log, so that the next steps can be measured: `HoloFlat scan`, `HoloFlat
+      drawing` and `HoloFlat automatic` in `adb logcat`
+
+**Step 2: measure on the headset** (before anything bigger, see the list at the end of this section)
+
+**Step 3: floor**
+- [x] `teleport.gd`: heights per cell instead of a few levels, snap to free cells within 0.4 m, land on steps, otherwise go on to
+      the next free floor below. `level_below` needs the place as well (`desktop_controls.gd`)
+- [x] `floor.rs`: height from the depth maps below the way, one height for large flat floors, no cells over an abyss. 0.4% of
+      the way is off by more than 10 cm on the artificial stairs, and all 14 real flat recordings have one single height. Without
+      depth maps, or with fewer than one for four photos, stairs stay wrong (57%), flat rooms are right
+- [x] Part of `holoflat optimize`: does the same for finished scans whose recording is still there. From the splats alone 38% of
+      the cells were off by more than 10 cm, so not without the recording
+- [x] The height follows the floor while walking, only while the head moves sideways, can be switched off. The same on the PC
+- [x] `holoflat demo --stairs` with stairs, a gallery and a part below 0, for the tests
+- The app must be updated before or together with the PC program: older ones find even fewer places among many heights
+- `walkable` stays as it is in the format
+
+**Step 4: optimised files and the choice of splats**
+- [x] `lod.rs`: levels with 1/2, 1/4 and 1/8 of the splats per chunk, merged instead of left out. In the format as optional
+      `levels` per chunk, version stays 1. About 88% more bytes, so meetings should perhaps send the file without them
+- [x] At the end of a computation, on import, and as `holoflat optimize` and a button for finished scans. No training needed:
+      0.4 s for the flat, 6 s for 2.95 million splats
+- [x] `holo_file.gd` takes the best that fits the budget, `lite` or a level. A level replaces `lite` from 1.25 times as many
+      splats, see the second table. One recording and one run, so not certain for much larger scans
+- [ ] Meetings send the larger file now. Perhaps without the levels
+- [x] The choice in the window and in the menu of the scan: automatic, 200,000, 300,000, 500,000, 1 million, everything.
+      Automatic holds the frame rate, first with the resolution, then with the level. A number that was too much is tried again
+      after 3 calm minutes, and each time four times later
+- [x] Both processes read the setting again when they come to the front, and a change keeps place and meeting
+
+**Step 5: native code** (needed from about 400,000)
+- [ ] Rust GDExtension with `crates/holo-format` for reading and sorting. On this PC with about a million splats 11.5 instead of
+      118 ms for sorting; reading 197,000 takes 19 instead of 303 ms. Needs the Android NDK and the Rust target for Android
+- [ ] 128 quads per instance, packed textures, leave out chunks that are out of sight
+
+**Step 6: detail by distance** (only if step 2 shows that the number of splats is the limit, for scans well above the budget)
+- [ ] A level per chunk by distance, chosen in the sort thread, with some slack against flickering and a short fade
+- [ ] For a jump: choose and sort for the target first, then go there
+
+**Measured:** similarity to the full scan, 16 real camera positions, flat (196,566 splats) and single room (135,002)
+
+| Splats | left out | merged | merged, by distance |
+| --- | --- | --- | --- |
+| 1/2, flat | 29.7 dB | 38.7 dB | 41.1 dB |
+| 1/4, flat | 24.2 dB | 32.1 dB | 33.4 dB |
+| 1/2, room | 29.6 dB | 37.6 dB | 35.2 dB |
+| 1/4, room | 23.7 dB | 31.8 dB | 30.1 dB |
+
+Trained against merged, 11 photos that were not used, half resolution, scan with 162,828 splats: full 34.72, `lite` with 100,000
+34.24, merged to 100,000 34.07, to 110,000 34.24, to 81,401 33.53 and to 40,687 31.48 dB.
+
+Against real photos of the flat: full 28.99, merged half 28.48, half left out 26.78 dB. By distance is better in the flat and worse
+in the room; 95% of the splats of the flat are within 8 m. Half the splats still fill each pixel 54 instead of 59 times, so if
+filling is the limit, only smaller quads, foveation and resolution help.
+
+**On a real scan with stairs** (yard with spiral stairs outside, 1,000,000 splats, 728 chunks, 1,289 photos, 674 depth maps):
+- The file from before knows only the heights 0 (1,858 cells) and 2.7 m (71 cells, all on the stairs). In the splats the drive
+  rises by about 0.3 m
+- From none of the 71 cells an arc came down before, now from all of them
+- `holoflat optimize` with the recording finds the steps, 1.00, 1.21, 1.39, 1.56, 1.75, 1.92, 2.09, 2.28, 2.45 and 2.63 m, the
+  drive at 0.34 m and a deck at 0.87 m. In the splats the deck is 9 cm lower, probably since the scan was computed with corrected
+  positions and the floor afterwards without them. A new computation uses the corrected ones
+- Along the recorded way the height of the feet is 5 cm off in the middle and below 14 cm for 90%, higher up 6 and 16 cm. Before
+  it stayed at 0. For that a step of 0.6 instead of 0.45 m has to be allowed while walking (`CLIMB`)
+- Somebody who walks the same way in the place itself climbs real stairs, so the scan has to stay. It is 4 cm off in the middle
+  and below 11 cm for 90% of the way (`is_climbing`), and was up to 2.7 m off before
+- Against all splats, mean of 6 views: 24.3 dB with `lite` (200,000), 31.0 dB with the first level (499,944)
+- `ZIPReader` of Godot goes through the list of entries for each file. With levels the list has 3,305 entries, and 500,000
+  splats took 16.7 s to load on this PC. `stored_zip.gd` reads it once: 0.8 s, and 0.3 instead of 3.8 s for `lite`
+
+**To find out on the headset**, same scan and spot, 60 s each, without the cable: `adb logcat -s VrApi` (FPS, App, GPU%, Fov)
+- [ ] Render size 1.0 and 0.7: if `App` falls by about half, filling is the limit
+- [ ] Quads 2.8 and 2.24, foveation off and on, each alone. Are the edges of the picture good enough?
+- [ ] 200,000, 300,000 and 500,000 of a scan with more. Guess: 300,000 to 400,000 at 72 Hz
+- [ ] A real recording with stairs: do the coordinates stay the same between storeys, does the sensor see the steps?
+
 ### 7. Still open
 - [x] Build the app on this PC (see README)
 - [x] Install it on the headset (2026-12-26, over Wi-Fi)

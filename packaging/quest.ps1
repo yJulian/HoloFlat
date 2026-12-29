@@ -8,8 +8,12 @@
 # The headset only takes an update that was signed with the same key as the app it has. So give the key of the app:
 # QUEST_KEYSTORE is the content of the file in base64, with the user "androiddebugkey" and the password in
 # QUEST_KEYSTORE_PASSWORD. Without them a new key is made for this one build, good enough to try it.
+#
+# With an app.json from `holo-meet new-key` the app gets into that meeting server, and no other app does. The result is then
+# dist/HoloFlat-Quest-with-key.apk. Do not publish it: whoever has this app has the key.
 param(
     [string]$Out = 'dist',
+    [string]$MeetKey = 'packaging/meet/key/app.json',
     # Keeps the downloads for the next time.
     [string]$Cache = 'target/portable'
 )
@@ -35,6 +39,12 @@ foreach ($a in @($vendors, 'godotopenxrvendors'), @($webrtc, 'webrtc_native')) {
     $addon = Get-ChildItem $a[0] -Recurse -Directory -Filter $a[1] | Select-Object -First 1
     Copy-Item $addon.FullName "$project/addons" -Recurse -Force # some of the libraries are in a hidden folder
 }
+$withKey = Test-Path $MeetKey
+if ($withKey) {
+    if ($env:CI) { throw 'an app with a key must not be built here' } # everything built there is published
+    Copy-Item $MeetKey "$project/meet_key.json"
+    Write-Host "With the key for the meeting server $((Get-Content $MeetKey -Raw | ConvertFrom-Json).server)"
+}
 
 # It would stop the adb of the whole PC at the end, and the headset asks again whether this PC may connect.
 $path = { param($p) $p.Replace('\', '/') }
@@ -49,7 +59,7 @@ export/android/shutdown_adb_on_exit = false
 
 $key = Join-Path (Resolve-Path $Cache) 'quest.keystore'
 if (Test-Path $key) { Remove-Item $key }
-$apk = Join-Path (Resolve-Path $Out) 'HoloFlat-Quest.apk'
+$apk = Join-Path (Resolve-Path $Out) ($withKey ? 'HoloFlat-Quest-with-key.apk' : 'HoloFlat-Quest.apk')
 if (Test-Path $apk) { Remove-Item $apk }
 try {
     $env:GODOT_ANDROID_KEYSTORE_DEBUG_PATH = $key
@@ -86,5 +96,6 @@ $zip.Dispose()
 foreach ($p in 'libgodot_android', 'libopenxr_loader', 'libgodotopenxrvendors', 'libwebrtc_native') {
     if (-not ($parts -like "lib/arm64-v8a/$p*")) { throw "$p is missing in the app" }
 }
+if (($parts -contains 'assets/meet_key.json') -ne $withKey) { throw 'the key for the meeting server is not where it belongs' }
 if (-not ($code -match 'de/holoflat/quest/HeadsetCameras')) { throw 'the Android library is missing in the app' }
 Write-Host "$apk, $([math]::Round((Get-Item $apk).Length / 1MB)) MB"

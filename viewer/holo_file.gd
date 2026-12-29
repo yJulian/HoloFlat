@@ -4,8 +4,14 @@ extends RefCounted
 
 const HEADER := 40
 const RECORD := 20
+const MOST := 1 << 24 # splats, more do not fit into the order of SplatCloud
+## `lite` was trained for its number of splats, the levels are only merged from more. So a level has to have this many times as
+## many to look better. On photos of one room both were the same at 1.1 times as many.
+const TRAINED := 1.25
 
 var manifest: Dictionary
+var version := {} # what of the file is loaded, see choose()
+var stopped := false # set by whoever does not need it any more
 var positions := PackedVector3Array()
 var position_data := PackedFloat32Array()
 var rotation_data := PackedFloat32Array()
@@ -16,39 +22,128 @@ var progress := 0.0 # may be read while read() runs in a thread
 var error := ""
 
 
-## Loads at most `budget` splats. Chunks hold the most important splats first, so taking
-## the same share of each chunk gives an evenly thinned scan. Large scans also contain a version
-## that was computed for few splats, which looks better than leaving some out.
+## Loads at most `budget` splats, 0 for all.
 static func load_file(path: String, budget: int) -> HoloFile:
 	var h := HoloFile.new()
 	h.read(path, budget)
 	return h
 
 
-func read(path: String, budget: int) -> void:
+## What a scan tells about itself, empty if it is none.
+static func about(path: String) -> Dictionary:
 	var zip := ZIPReader.new()
+	if zip.open(path) != OK:
+		return {}
+	var m: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
+	zip.close()
+	return m if m is Dictionary and m.get("format") == "holoflat" and int(m.get("version", 0)) == 1 and _are_parts(m.get("chunks")) else {}
+
+
+## Large scans are in the file several times, with fewer and fewer splats. All of these as {"name", "count", "files"}.
+static func versions(of: Dictionary) -> Array[Dictionary]:
+	var all: Array[Dictionary] = [_version("full", of.chunks)]
+	var levels: Variant = of.chunks.map(_levels).min()
+	for n in (levels if levels != null else 0):
+		all.push_back(_version("level %d" % (n + 1), of.chunks.map(func(c: Dictionary) -> Dictionary: return c.levels[n])))
+	if of.get("lite") is Dictionary and _are_parts(of.lite.get("chunks")):
+		all.push_back(_version("lite", of.lite.chunks))
+	return all
+
+
+## How many levels a chunk has. What comes after a strange one does not count.
+static func _levels(c: Dictionary) -> int:
+	var list: Variant = c.get("levels")
+	if not list is Array:
+		return 0
+	for i in list.size():
+		if not _is_part(list[i]):
+			return i
+	return list.size()
+
+
+static func _is_part(p: Variant) -> bool:
+	return p is Dictionary and p.get("file") is String and (p.get("count") is float or p.get("count") is int)
+
+
+static func _are_parts(list: Variant) -> bool:
+	return list is Array and list.all(_is_part)
+
+
+static func _version(name_: String, parts: Array) -> Dictionary:
+	var count := 0
+	for p: Dictionary in parts:
+		count += int(p.count)
+	return { "name": name_, "count": count, "files": parts.map(func(p: Dictionary) -> String: return p.file) }
+
+
+## The best of them for `budget` splats, 0 for all: the one with the most that fits. Only if none fits, some are left out,
+## which looks a lot worse. Chunks hold the most important splats first, so the same `share` of each gives an evenly thinned scan.
+static func choose(of: Dictionary, budget: int) -> Dictionary:
+	budget = mini(budget, MOST) if budget > 0 else MOST
+	var all := versions(of)
+	var best := {}
+	if all[0].count <= budget:
+		best = all[0]
+	else:
+		var worth := 0.0
+		for v in all:
+			var w: float = v.count * (TRAINED if v.name == "lite" else 1.0)
+			if v.count <= budget and w > worth:
+				best = v
+				worth = w
+	if best.is_empty():
+		best = all.reduce(func(a: Dictionary, b: Dictionary) -> Dictionary: return b if b.count < a.count else a)
+	best.share = minf(1.0, float(budget) / maxf(1.0, best.count))
+	return best
+
+
+## The numbers of splats that make a difference, from few to many.
+static func offers(of: Dictionary) -> Array[int]:
+	var found: Array[int] = []
+	if not of.is_empty():
+		for v in versions(of):
+			if v.count > 0 and v.count <= MOST and choose(of, v.count).name == v.name:
+				found.push_back(v.count)
+	found.sort()
+	return found
+
+
+func read(path: String, budget: int) -> void:
+	var zip := StoredZip.new()
 	if zip.open(path) != OK:
 		error = "Cannot open the file: " + path
 		return
-	var parsed: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
+	var parsed: Variant = JSON.parse_string(zip.read("manifest.json").get_string_from_utf8())
 	if not parsed is Dictionary or parsed.get("format") != "holoflat":
 		error = "This is not a HoloFlat file."
 	elif int(parsed.get("version", 0)) != 1:
 		error = "The file needs a newer version of HoloFlat."
+	elif not _are_parts(parsed.get("chunks")):
+		error = "The file is damaged (manifest.json)."
 	else:
 		manifest = parsed
-		var level: Dictionary = parsed
-		if parsed.splat_count > budget and parsed.get("lite") is Dictionary:
-			level = parsed.lite
-		var share := minf(1.0, float(budget) / maxf(1.0, level.splat_count))
-		for c: Dictionary in level.chunks:
-			if not _decode(zip.read_file(c.file), share):
-				error = "The file is damaged (%s)." % c.file
-				break
-			progress += 1.0 / level.chunks.size()
-		if error == "" and positions.is_empty():
-			error = "The file contains no splats."
-	zip.close()
+		error = _read_version(zip, budget)
+		if error != "" and not stopped and version.name != "full":
+			# A smaller version that is damaged does not cost the scan. Without them in the manifest nobody chooses them again.
+			manifest.erase("lite")
+			for c: Dictionary in manifest.chunks:
+				c.erase("levels")
+			error = _read_version(zip, budget)
+
+
+## Returns what went wrong.
+func _read_version(zip: StoredZip, budget: int) -> String:
+	for list: Variant in [positions, position_data, rotation_data, scale_data, color_data, chunks]:
+		list.clear()
+	progress = 0.0
+	version = choose(manifest, budget)
+	for f: String in version.files:
+		if stopped:
+			return "Not needed any more."
+		if not _decode(zip.read(f), version.share):
+			return "The file is damaged (%s)." % f
+		progress += 1.0 / version.files.size()
+	return "" if not positions.is_empty() else "The file contains no splats."
 
 
 func _decode(d: PackedByteArray, share: float) -> bool:

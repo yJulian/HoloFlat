@@ -181,7 +181,7 @@ enum Tab {
     Recordings,
 }
 
-/// Export or import that is running. Without a text the person is still choosing the file.
+/// Export, import or other work on files that is running. Without a text the person is still choosing the file.
 #[derive(Clone, Default)]
 struct Transfer {
     text: String,
@@ -376,6 +376,13 @@ impl Window {
                 if button(ui, "Open folder").clicked() {
                     self.open_folder();
                 }
+                ui.add_enabled_ui(transfer.is_none(), |ui| {
+                    let what = "Adds versions with fewer splats to large scans, so that a headset can show them well, and corrects the \
+                                height of the floor on stairs. Nothing is computed again.";
+                    if !polled.scans.is_empty() && button(ui, "Optimize all").on_hover_text(what).clicked() {
+                        self.optimize(&polled.scans);
+                    }
+                });
             }
             Tab::Recordings => {
                 ui.add_enabled_ui(transfer.is_none(), |ui| {
@@ -520,6 +527,16 @@ impl Window {
         let choose = || file_dialog().set_title("Import recordings").pick_file();
         self.transfer("Importing recordings".into(), choose, move |file, watch| {
             let result = raw::import(&data, file, watch)?;
+            Ok((if result.broken.is_empty() { ACCENT } else { ALERT }, result.to_string()))
+        });
+    }
+
+    fn optimize(&self, list: &[ScanInfo]) {
+        let folder = server::scan_folder(&self.opt.data);
+        let files: Vec<PathBuf> = list.iter().map(|s| folder.join(format!("{}.holo", s.id))).collect();
+        let data = self.opt.data.clone();
+        self.transfer("Optimizing the scans".into(), || Some(PathBuf::new()), move |_, watch| {
+            let result = crate::optimize_all(&data, &files, false, watch)?;
             Ok((if result.broken.is_empty() { ACCENT } else { ALERT }, result.to_string()))
         });
     }
@@ -823,7 +840,7 @@ fn quality(ui: &mut Ui, app: &App, more: impl FnOnce(&mut Ui)) {
             if new != effort {
                 app.set_effort(new);
             }
-            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit, and the headset gets at most 200,000.");
+            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit. The headset shows as many as it draws smoothly, or as many as you choose there.");
             if new.max_splats > 1_000_000 {
                 hint(ui, "To see more than 1,000,000, raise “Detail” in the settings of the viewer.");
             }
@@ -1131,6 +1148,64 @@ mod tests {
         }
     }
 
+    fn window(data: &Path, runtime: tokio::runtime::Runtime, app: Arc<App>) -> Window {
+        let opt = Options {
+            backends: Some(PathBuf::new()),
+            data: data.into(),
+            bind: IpAddr::from([127, 0, 0, 1]),
+            port: 0,
+            viewer: PathBuf::new(),
+            godot: PathBuf::new(),
+            size: [980.0, 680.0],
+            shot: None,
+        };
+        Window {
+            opt,
+            runtime,
+            server: Ok(app),
+            polled: Default::default(),
+            hidden_error: None,
+            ask_close: false,
+            ask_fixer: false,
+            tab: Tab::Scans,
+            message: Default::default(),
+            transfer: Default::default(),
+        }
+    }
+
+    #[test]
+    fn scans_are_optimized_in_the_background() {
+        let data = std::env::temp_dir().join(format!("holoflat-ui-optimize-{}", std::process::id()));
+        let app = App::start(data.clone(), "secret".into(), vec![]).unwrap();
+        let one = holo_format::Splat {
+            position: Default::default(),
+            scale: glam::Vec3::splat(0.01),
+            rotation: Default::default(),
+            color: glam::Vec3::ONE,
+            opacity: 0.5,
+        };
+        for (id, side) in [("0123456789abcdef", 450), ("fedcba9876543210", 10)] {
+            let place = |i: usize| glam::Vec3::new((i % side) as f32, 0.0, (i / side) as f32) * 0.02;
+            let splats: Vec<_> = (0..side * side).map(|i| holo_format::Splat { position: place(i), ..one }).collect();
+            crate::save_holo(&app.scan(id), &splats, &Default::default()).unwrap();
+        }
+        let window = window(&data, tokio::runtime::Runtime::new().unwrap(), app.clone());
+        let go = || {
+            window.optimize(&server::scans(&data).unwrap());
+            let end = Instant::now() + Duration::from_secs(60);
+            while window.transfer.lock().unwrap().is_some() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            window.message.lock().unwrap().take()
+        };
+        let results = [go(), go()];
+        let log: Vec<String> = app.snapshot().log.into_iter().map(|l| l.1).collect();
+        let _ = std::fs::remove_dir_all(data);
+        let said = ["1 scan optimized, nothing to do for 1 scan", "0 scans optimized, nothing to do for 2 scans"];
+        assert_eq!(results, said.map(|s| Some((ACCENT, s.to_string()))));
+        assert_eq!(log, said);
+    }
+
     #[test]
     fn cancel_button_stops_the_job() {
         let data = std::env::temp_dir().join(format!("holoflat-ui-{}", std::process::id()));
@@ -1147,28 +1222,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
 
-        let opt = Options {
-            backends: Some(PathBuf::new()),
-            data: data.clone(),
-            bind: IpAddr::from([127, 0, 0, 1]),
-            port: 0,
-            viewer: PathBuf::new(),
-            godot: PathBuf::new(),
-            size: [980.0, 680.0],
-            shot: None,
-        };
-        let mut window = Window {
-            opt,
-            runtime,
-            server: Ok(app.clone()),
-            polled: Default::default(),
-            hidden_error: None,
-            ask_close: false,
-            ask_fixer: false,
-            tab: Tab::Scans,
-            message: Default::default(),
-            transfer: Default::default(),
-        };
+        let mut window = window(&data, runtime, app.clone());
         let ctx = egui::Context::default();
         style(&ctx);
         let mut frame = eframe::Frame::_new_kittest();

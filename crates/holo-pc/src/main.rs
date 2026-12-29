@@ -103,6 +103,17 @@ enum Cmd {
         #[arg(long, default_value = "Import")]
         title: String,
     },
+    /// Prepare finished scans for the headset: levels with fewer splats for large ones, and the real height of the floor if the
+    /// recording is still there. Nothing is computed again
+    Optimize {
+        /// .holo files. Without any, all finished scans of the data folder
+        scans: Vec<PathBuf>,
+        /// Make the levels again if there are some already, and also for small scans
+        #[arg(long)]
+        force: bool,
+        #[arg(long, env = "HOLOFLAT_DATA", default_value = "data")]
+        data: PathBuf,
+    },
     /// Pack recordings of this PC into one .holoraw file, to compute them on another one
     ExportRaw {
         output: PathBuf,
@@ -127,6 +138,9 @@ enum Cmd {
         /// With textures and the faults of a real recording: drift, noise, changing brightness
         #[arg(long)]
         rough: bool,
+        /// Stairs, a sunken part and a gallery above the way, to try the height of the floor; --frames is ignored
+        #[arg(long, conflicts_with = "rough")]
+        stairs: bool,
     },
     /// List the available backends
     Backends,
@@ -178,8 +192,17 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Import { ply, output, title } => {
-            let m = holo_pc::import_ply(&ply, &output, &title)?;
+            let m = holo_pc::import_ply(&ply, &output, &title, &*console::notes())?;
             println!("{}: {} splats", output.display(), m.splat_count);
+            Ok(())
+        }
+        Cmd::Optimize { scans, force, data } => {
+            let (show, cancel) = (console::progress(), console::cancel_when_stopped()?);
+            let watch = raw::until(&cancel, |p| show(p, "Optimizing"));
+            let result = holo_pc::optimize_all(&data, &scans, force, &watch)?;
+            eprintln!();
+            println!("{result}");
+            anyhow::ensure!(result.broken.is_empty(), "not everything could be optimized");
             Ok(())
         }
         Cmd::ExportRaw { output, ids, data } => {
@@ -203,12 +226,18 @@ fn main() -> Result<()> {
         }
         Cmd::Info { file } => {
             let (m, _) = holo_format::read_splats(BufReader::new(File::open(&file)?))?;
-            println!("Title: {}\nKind: {:?}\nComputed with: {}\nSplats: {}\nChunks: {}\nWalkable cells: {}\nBounds (m): {:?} to {:?}\nChecksums: OK",
+            let lite = m.lite.as_ref().map(|l| format!("\nVersion for headsets: {}", l.splat_count)).unwrap_or_default();
+            let levels: Vec<String> = (0..m.chunks.first().map_or(0, |c| c.levels.len()))
+                .map(|n| m.chunks.iter().map(|c| c.levels[n].count as u64).sum::<u64>().to_string())
+                .collect();
+            let levels = if levels.is_empty() { String::new() } else { format!("\nLevels: {}", levels.join(", ")) };
+            println!("Title: {}\nKind: {:?}\nComputed with: {}\nSplats: {}{lite}{levels}\nChunks: {}\nWalkable cells: {}\nBounds (m): {:?} to {:?}\nChecksums: OK",
                 m.title, m.kind, m.generator, m.splat_count, m.chunks.len(), m.walkable.len(), m.min, m.max);
             Ok(())
         }
-        Cmd::Demo { output, frames, rough: false } => holo_pc::demo::write(&output, frames.max(1)),
-        Cmd::Demo { output, frames, rough: true } => holo_pc::demo::write_rough(&output, frames.max(1)),
+        Cmd::Demo { output, stairs: true, .. } => holo_pc::demo::write_stairs(&output).map(|_| ()),
+        Cmd::Demo { output, frames, rough: false, .. } => holo_pc::demo::write(&output, frames.max(1)),
+        Cmd::Demo { output, frames, rough: true, .. } => holo_pc::demo::write_rough(&output, frames.max(1)),
         Cmd::Backends => {
             for b in backend::load(cli.backends.as_deref())? {
                 let state = b.probe().map_or_else(|e| format!("not ready: {e:#}"), |_| "ready".into());

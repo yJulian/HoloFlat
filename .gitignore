@@ -20,3 +20,5 @@ __pycache__/
 /cloudflare/.env*
 node_modules
 /packaging/meet/.env
+/packaging/meet/key
+/viewer/meet_key.json

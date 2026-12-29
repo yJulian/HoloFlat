@@ -110,7 +110,7 @@ func begin(file_: HoloFile, stay := false) -> void:
 	_core = file.core()
 	var spawn: Dictionary = file.manifest.spawn
 	var at := Vector3(spawn.position[0], spawn.position[1], spawn.position[2])
-	_floor = teleport.level_below(at.y)
+	_floor = teleport.level_at(at)
 	_lift = 0.0
 	_look = Vector2(spawn.yaw, 0.0)
 	_eye = at + Vector3.UP * settings.of("eye_height")
@@ -157,7 +157,7 @@ func set_mode(to: int) -> void:
 			_glide_to(_inside.eye, _inside.look, 0.8)
 			_glide.outside = true
 	elif to == WALK:
-		_floor = teleport.level_below(_eye.y)
+		_floor = teleport.level_at(_eye)
 		_lift = 0.0
 	mode_changed.emit()
 
@@ -357,7 +357,8 @@ func _place_for(line: Array, far: float) -> Variant:
 		return null
 	# Something is in the way: go next to it.
 	var p: Vector3 = line[0] + line[1] * maxf(far - 0.6, 0.0)
-	return teleport.nearest(p, REACH)
+	var beside: Variant = teleport.nearest(p, REACH)
+	return beside if beside != null else teleport.nearest(Vector3(p.x, teleport.level_at(p), p.z), REACH) # high up on a wall
 
 
 ## Splats above this height hide the room from outside, also on the way back into it.
@@ -434,6 +435,10 @@ func _keys(delta: float) -> void:
 	else:
 		_eye += step
 		_keep_near()
+		if mode == WALK: # the floor of the scan is the floor, also on stairs
+			var below := teleport.follow(_eye, _floor)
+			if not is_nan(below):
+				_floor = below
 
 
 ## Nobody gets lost far outside of the scan.

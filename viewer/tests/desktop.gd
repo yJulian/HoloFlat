@@ -47,6 +47,7 @@ func _run() -> void:
 	await looking()
 	await zooming()
 	await walking()
+	await stairs()
 	await going()
 	await overview()
 	await flying()
@@ -170,6 +171,34 @@ func walking() -> void:
 	await tap(KEY_R)
 
 
+## Walking over a stair that is only in the floor plan in memory, as if the scan had one.
+func stairs() -> void:
+	var manifest: Dictionary = controls.file.manifest
+	var kept := [controls._eye, controls._look, controls.ground()]
+	var at: Vector3 = controls._eye
+	var way := signf(controls.file.core().get_center().x - at.x) # towards the middle, so that there is room
+	controls._look = Vector2(-PI / 2.0 * way, 0.0) # forward is along x
+	var first := floori(at.x / 0.25)
+	var cells := []
+	for x in range(first - 8, first + 8):
+		for z in range(floori(at.z / 0.25) - 4, floori(at.z / 0.25) + 5):
+			cells.push_back([(x + 0.5) * 0.25, maxf(0.0, (x - first) * way * 0.1) + controls.ground(), (z + 0.5) * 0.25])
+	var stair: Dictionary = manifest.duplicate()
+	stair.walkable = cells
+	controls.teleport.setup(stair)
+	var floor_ := controls.ground()
+	await hold(KEY_W, 0.8)
+	await wait(0.5)
+	var rose: float = controls.ground() - floor_
+	check(rose > 0.3, "a stair in the floor plan raises the floor while walking: %.2f m" % rose)
+	check(absf(controls._eye.y - controls.ground() - desktop.settings.of("eye_height")) < 0.01, "and the eyes stay at the same height above it")
+	controls.teleport.setup(manifest)
+	controls._eye = kept[0]
+	controls._look = kept[1]
+	controls._floor = kept[2]
+	await wait(0.3)
+
+
 func going() -> void:
 	controls.look(Vector2(0, -35))
 	var free := false
@@ -181,6 +210,18 @@ func going() -> void:
 			break
 		controls.look(Vector2(30, 0))
 	check(free, "there is a place to go to")
+	var ground: Vector3 = controls._place_for(controls.sight(middle()), INF if not free else 100.0)
+	var wall: Variant = controls._place_for([ground + Vector3(-2.0, 3.5, 0.0), Vector3.RIGHT], 2.6)
+	check(wall != null and wall.distance_to(ground) < 0.3, "a click high up on a wall goes to the floor below it")
+	# A gallery that ends 0.6 m before the wall, with ground floor below the wall.
+	var plan: Dictionary = controls.file.manifest.duplicate()
+	plan.walkable = [[0.125, 2.7, 0.125], [0.875, 0.0, 0.125], [0.125, 0.0, 0.125]]
+	var kept := controls.teleport
+	controls.teleport = Teleport.new()
+	controls.teleport.setup(plan)
+	wall = controls._place_for([Vector3(-1.0, 3.5, 0.125), Vector3.RIGHT], 2.475)
+	check(wall != null and is_equal_approx(wall.y, 2.7), "and beside a gallery it stays on it")
+	controls.teleport = kept
 	await wait(0.3) # the ring follows a little later
 	await until(func() -> bool: return controls._marker.visible, 2.0)
 	check(controls._marker.visible, "a ring shows where a click goes")

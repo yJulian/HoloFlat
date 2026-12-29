@@ -10,12 +10,28 @@ opened without HoloFlat.
 
 - `mimetype`: `application/x-holoflat`, always the first entry
 - `manifest.json`: title, kind (`room` or `object`), bounds, starting point, walkable floor cells,
-  list of chunks
+  list of chunks. `floor_measured` is `true` if the heights of these cells come from the recording, and missing if they were guessed in whole
+  storeys
 - `splats/NNNNN.hsp`: one cube with an edge length of 2 m each
 - `lite/NNNNN.hsp`: optional, the same scan with fewer splats for devices that cannot draw all of them.
   `lite` in the manifest holds its `splat_count` and `chunks`
+- `levels/N/NNNNN.hsp`: optional, single cubes with fewer splats, see below
 
 Readers reject files with a higher `version` and ignore unknown fields and entries.
+
+### Levels
+
+In a scan with more splats than a headset draws at once, every entry of `chunks` in the manifest may hold the same cube with fewer
+splats, the finest first:
+
+```json
+{"file":"splats/00000.hsp","count":4936,"min":[0,0,0],"max":[2,2,2],"levels":[{"file":"levels/1/00000.hsp","count":2468},{"file":"levels/2/00000.hsp","count":1234},{"file":"levels/3/00000.hsp","count":617}]}
+```
+
+Entry n, counted from 1, has about 1/2^n of the splats of the cube and at least one. They are made by merging similar neighbours, so
+together they cover the same surfaces. All cubes of a file have the same number of levels (HoloFlat writes three) or none, so a reader can
+take one level for the whole scan or another for each cube, but never two for the same cube. The files are ordinary chunks. The
+chunks of `lite` have no levels. Files without `levels` are as valid as before.
 
 ### Chunk (HSP1)
 
@@ -108,8 +124,11 @@ and passes it on to all others without looking into it. Whoever sends nothing fo
 
 ### Meetings over the internet
 
-The meeting point is `cloudflare/worker.js` or `crates/holo-meet`, at `wss://<server>/meet`. Every message is JSON. The first one
-of the headset says what it wants, within 15 seconds:
+The meeting point is `cloudflare/worker.js` or `crates/holo-meet`, at `wss://<server>/meet`, or `ws://` with an IP address. A server
+with a key (`MEET_KEY`) is always at `wss://`. It has a certificate for the name `holoflat` that only its own app knows, and answers
+403 without the header `Authorization: Bearer <token>`. Its codes have 4 digits, all others 9.
+
+Every message is JSON. The first one of the headset says what it wants, within 15 seconds:
 
 | First message | Meaning |
 | --- | --- |

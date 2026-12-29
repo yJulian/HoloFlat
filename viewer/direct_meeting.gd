@@ -17,6 +17,10 @@ const ALIVE := 8.0 # seconds between two signs of life for the meeting point
 const PIECE := 16384
 const AHEAD := 512 * 1024 # bytes that wait to be sent; more would only fill the memory
 const BIGGEST := 1 << 31
+const KEY_FILE := "res://meet_key.json" # only in an app built for one server, see packaging/quest.ps1
+const KEY_NAME := "holoflat" # in the certificate of that server
+
+static var _key: Variant # { server, certificate, token }, empty without a file, null before it was looked for
 
 var knocking: Array[Dictionary] = [] # { id, name, color }, the first one came first
 
@@ -45,10 +49,37 @@ static func is_possible() -> bool:
 	return ClassDB.class_exists("WebRTCLibPeerConnection")
 
 
-## "meet.example.org" becomes the full address. A plain IP address has no certificate, so it is only good for trying.
+## What lets this app into its server: the certificate it must have and the token it wants to see. Empty for all others.
+static func key_for(server: String) -> Dictionary:
+	return _key if has_own_server() and _key.server == server else {}
+
+
+static func read_key(path: String) -> void:
+	var key: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
+	_key = key if key is Dictionary else {}
+
+
+## Whether the app was built for one server. Then there is nothing to type in, and what was typed in before does not count.
+static func has_own_server() -> bool:
+	if _key == null:
+		read_key(KEY_FILE)
+	return _key.has("server")
+
+
+static func server() -> String:
+	return str(_key.server if has_own_server() else Meeting.setting("server", ""))
+
+
+## Digits. Where no other app gets in, nobody can guess, and a short code will do. Never as many as over the PC.
+static func code_length() -> int:
+	return 4 if has_own_server() else 9
+
+
+## "meet.example.org" becomes the full address. A plain IP address has no certificate, unless the app was built for it.
 static func url_of(server: String) -> String:
 	if not server.contains("://"):
-		server = ("ws://" if server.get_slice(":", 0).is_valid_ip_address() else "wss://") + server
+		var plain := server.get_slice(":", 0).is_valid_ip_address() and key_for(server).is_empty()
+		server = ("ws://" if plain else "wss://") + server
 	return server.trim_suffix("/") + "/meet"
 
 
@@ -113,7 +144,14 @@ func _connect() -> void:
 	_socket.heartbeat_interval = ALIVE # notices when the network is gone
 	_greeted = false
 	_time = 0.0
-	if _socket.connect_to_url(url_of(_server)) != OK:
+	var key := key_for(_server)
+	var tls: TLSOptions = null # the usual certificates
+	if not key.is_empty():
+		var own := X509Certificate.new()
+		own.load_from_string(key.certificate)
+		tls = TLSOptions.client(own, KEY_NAME)
+		_socket.handshake_headers = PackedStringArray(["Authorization: Bearer %s" % key.token])
+	if _socket.connect_to_url(url_of(_server), tls) != OK:
 		_stop("\"%s\" is not an address." % _server)
 
 

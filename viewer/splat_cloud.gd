@@ -6,30 +6,55 @@ const WIDTH := 1024
 const RESORT_DISTANCE := 0.03
 
 var last_sort_ms := 0.0
+var manifest: Dictionary # of the file the splats are from
+var version: Dictionary # which of its versions they are, see HoloFile.choose()
+var has_order := false # false: not sorted even once, so there is nothing to look at yet
 var _positions: PackedVector3Array
 var _order_tex: ImageTexture
 var _height := 1
 var _sorted_from := Vector3.INF
 var _task := -1
 var _result: Image
+var _images := {} # name in the shader -> Image, between prepare() and setup()
+var _transforms := PackedFloat32Array()
 
 
-func setup(file: HoloFile) -> void:
+## The part of setup() that takes long. Can run on another thread before it, so that nothing stands still meanwhile.
+func prepare(file: HoloFile) -> void:
 	_positions = file.positions
 	var n := _positions.size()
 	_height = ceili(float(n) / WIDTH)
-	var mat := ShaderMaterial.new()
-	mat.shader = preload("res://splat.gdshader")
-	mat.set_shader_parameter("position_tex", _texture(file.position_data.to_byte_array(), Image.FORMAT_RGBAF, 16))
-	mat.set_shader_parameter("rotation_tex", _texture(file.rotation_data.to_byte_array(), Image.FORMAT_RGBAF, 16))
-	mat.set_shader_parameter("scale_tex", _texture(file.scale_data.to_byte_array(), Image.FORMAT_RGBAF, 16))
-	mat.set_shader_parameter("color_tex", _texture(file.color_data, Image.FORMAT_RGBA8, 4))
 	var order := PackedFloat32Array()
 	order.resize(n)
 	for i in n:
 		order[i] = i
-	_order_tex = _texture(order.to_byte_array(), Image.FORMAT_RF, 4)
-	mat.set_shader_parameter("order_tex", _order_tex)
+	_images = {
+		"position_tex": _image(file.position_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
+		"rotation_tex": _image(file.rotation_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
+		"scale_tex": _image(file.scale_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
+		"color_tex": _image(file.color_data, Image.FORMAT_RGBA8, 4),
+		"order_tex": _image(order.to_byte_array(), Image.FORMAT_RF, 4),
+	}
+	# New instances have an all-zero transform, which would collapse every splat.
+	_transforms = PackedFloat32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+	while _transforms.size() < n * 12: # much quicker than one after the other
+		_transforms.append_array(_transforms)
+	_transforms.resize(n * 12)
+
+
+func setup(file: HoloFile) -> void:
+	if _images.is_empty():
+		prepare(file)
+	manifest = file.manifest
+	version = file.version
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://splat.gdshader")
+	for name_: String in _images:
+		var tex := ImageTexture.create_from_image(_images[name_])
+		mat.set_shader_parameter(name_, tex)
+		if name_ == "order_tex":
+			_order_tex = tex
+	_images.clear()
 	material_override = mat
 
 	var quad := QuadMesh.new()
@@ -37,13 +62,9 @@ func setup(file: HoloFile) -> void:
 	multimesh = MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = quad
-	multimesh.instance_count = n
-	# New instances have an all-zero transform, which would collapse every splat.
-	var identity := PackedFloat32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-	while identity.size() < n * 12: # much quicker than one after the other
-		identity.append_array(identity)
-	identity.resize(n * 12)
-	multimesh.buffer = identity
+	multimesh.instance_count = _positions.size()
+	multimesh.buffer = _transforms
+	_transforms = PackedFloat32Array()
 	var lo := _vec(file.manifest.min)
 	custom_aabb = AABB(lo, _vec(file.manifest.max) - lo).grow(1.0)
 
@@ -52,9 +73,9 @@ static func _vec(a: Array) -> Vector3:
 	return Vector3(a[0], a[1], a[2])
 
 
-func _texture(data: PackedByteArray, format: Image.Format, stride: int) -> ImageTexture:
+func _image(data: PackedByteArray, format: Image.Format, stride: int) -> Image:
 	data.resize(WIDTH * _height * stride)
-	return ImageTexture.create_from_image(Image.create_from_data(WIDTH, _height, false, format, data))
+	return Image.create_from_data(WIDTH, _height, false, format, data)
 
 
 ## The order depends on the distance to the eye, not on the view direction. Turning the
@@ -66,6 +87,7 @@ func update_order(eye_global: Vector3) -> void:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 		_order_tex.update(_result)
+		has_order = true
 	var eye := to_local(eye_global)
 	if eye.distance_to(_sorted_from) > RESORT_DISTANCE:
 		_sorted_from = eye

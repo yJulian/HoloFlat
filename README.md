@@ -136,8 +136,14 @@ bare walls, comes from the depth maps, and the remaining steps work it out. The 
 took.
 
 The window offers three qualities for new scans. "Adjust" below them sets the limit for the splats, up to 10 million,
-and the steps by hand. Beyond a million, raise "Detail" in the settings of the viewer to see them all. Scans with more
-than 200,000 splats also contain a version for the headset, which cannot draw more smoothly.
+and the steps by hand. Beyond a million, raise "Detail" in the settings of the viewer to see them all.
+
+Scans with more than 200,000 splats also contain versions with fewer: one that was computed for 200,000, and the whole scan with a
+half, a quarter and an eighth, for which similar neighbours are merged. The headset takes what it draws smoothly.
+
+"Optimize all" below the finished scans, or `holoflat optimize`, prepares older scans in the same way within seconds,
+without computing them again. If the recording is still on the PC, it also corrects the height of the floor on stairs. The
+files get up to 90% larger. A scan that is on the headset already has to be loaded again from "On the PC" there.
 
 ### Compute on another PC
 
@@ -165,6 +171,7 @@ cargo build --release --no-default-features
 - `holoflat process <recording> <scan.holo> --backend brush` computes a single recording.
 - `holoflat export-raw <file.holoraw>` packs all recordings, or those whose ids follow. `holoflat import-raw <file.holoraw>`
   adds them on another PC and prints their folders.
+- `holoflat optimize` prepares all finished scans for the headset, or only the files that follow.
 - `holoflat backends` tells whether Brush is found and usable, `holoflat --help` lists the rest.
 
 ### Docker
@@ -208,6 +215,13 @@ In a scan you see your controllers, or your hands with their fingers when you pu
 | Click in the menu | Trigger, `A` or `X` | Pinch |
 | Move through a list | Stick | Pinch and pull |
 
+The menu in a scan also leads back to the start and to the settings. "Splats in a scan" there says how many are drawn: 200,000 to
+1,000,000, everything, or "Automatic", which looks for as many as the headset draws without juddering. On stairs the height
+follows the floor while you walk, which can be switched off. If nobody can stand where you aim, the jump goes to the next
+floor below, so a gallery or the top of the stairs is no trap.
+
+Update the app before the PC program, or both together: older apps find fewer places to stand in new scans with stairs.
+
 While recording, dots on the real surfaces show what is missing: red was photographed only once, yellow
 needs a look from another side, and finished parts have no dots any more. Every spot needs photos from
 several places; turning on the spot is not enough. A ring marks the largest part of the room that nobody has looked at
@@ -228,7 +242,7 @@ bends while they speak. Up to 8 people fit into a meeting.
 
 | | Over the internet | Over the PC |
 | --- | --- | --- |
-| Code | 9 digits, and somebody inside has to let you in | 6 digits, also in the HoloFlat window on the PC |
+| Code | 9 digits (4 on a server [only for your own app](#meetings-over-the-internet)), and somebody inside has to let you in | 6 digits, also in the HoloFlat window on the PC |
 | Needs | a [meeting server](#meetings-over-the-internet) once, no PC | the PC with the scan, reached by all: in the same Wi-Fi or through a VPN |
 | Heads, voices and the scan go | from headset to headset, encrypted | through the PC, not encrypted. Do not open its port to the internet |
 
@@ -268,8 +282,41 @@ npx wrangler secret put TURN_KEY_API_TOKEN
 Everybody types the address in once, below **Meet**, **Meeting server**. Only who opens meetings needs the password; the
 headset asks for it.
 
-**On your own server** with podman or docker, x86 or ARM, and a domain that points to it. Open the ports 80 and 443 (TCP),
-3478 (UDP and TCP) and 49160 to 49359 (UDP).
+**On your own server**, one container for everything, with the relay in it. For x86 and ARM, with podman or docker:
+
+```sh
+podman run -d --name holoflat-meet --network host --restart always -e MEET_PASSWORD=<password> ghcr.io/yjulian/holoflat-meet
+```
+
+- Open port 47120 in the firewall, for **TCP and UDP**. `-e MEET_PORT=...` changes it.
+- On the headsets, enter `<IP address>:47120` as the meeting server. Everybody who knows the password can open meetings
+  there and bring a scan along, up to 200 at the same time.
+- Without root, run `loginctl enable-linger` once, or podman stops it as soon as you log out. With
+  `systemctl --user enable podman-restart` it also comes back after a restart of the server.
+- `podman build -t holoflat-meet -f packaging/meet/Dockerfile https://github.com/yJulian/HoloFlat.git` builds the image on
+  the server itself.
+
+Like this the connection to the server is not encrypted: others on the way, for example in a public Wi-Fi, can read the password,
+the names and the codes. Scans, heads and voices are always encrypted, but somebody who can also change the traffic could get in
+between. So take a password that you use nowhere else, or one of the two ways below.
+
+**Only for your own app**, encrypted and without a password. This makes a key with two parts, in `packaging/meet/key`:
+
+```powershell
+cargo run --release -p holo-meet -- new-key <address of the server>:47120
+$env:QUEST_KEYSTORE = ...       # see "Build the Quest app"
+pwsh packaging/quest.ps1        # makes dist/HoloFlat-Quest-with-key.apk
+```
+
+- `server.env` belongs on the server: start the container with `--env-file server.env` instead of `-e MEET_PASSWORD=...`.
+- `app.json` is built into the app. It then knows the address and the certificate of the server, and nobody has to type in
+  anything but the code of a meeting, which only has 4 digits there. This app only uses this server, and every other app,
+  also the one from Releases, does not get in.
+- Whoever has this app has the key. So give it only to those who may come, and do not publish it. To lock everybody out again,
+  delete the folder, make a new key and build the app anew.
+
+**With a domain** that points to the server, it gets a certificate that every app accepts. Open the ports 80 and 443 (TCP) and
+47120 (UDP).
 
 ```sh
 git clone https://github.com/yJulian/HoloFlat && cd HoloFlat/packaging/meet
@@ -319,11 +366,13 @@ cargo run --release -- process <recording> out.holo --backend brush --holdout 8
 `--holdout 8` keeps every 8th photo out of the computation and then tells how closely the scan matches
 it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all corrections, for comparison.
 `holoflat demo <folder> --rough` creates a recording with drift, noise and changing brightness, and
-`cargo run --release --example poses -- <folder>` shows how much of the drift the corrections remove.
+`cargo run --release --example poses -- <folder>` shows how much of the drift the corrections remove. With `--stairs` it has
+stairs, a gallery and a part below the start instead.
 
 ## Tests
 
-`cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
+`cargo test --workspace`, `godot --headless --path viewer --script tests/run.gd` and, for the number of splats on the headset,
+`godot --headless --path viewer --script tests/detail.gd -- --headset-ui`
 
 `viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd`, `viewer/tests/meeting.gd` and
 `viewer/tests/direct.gd` test the headset app on the desktop, `viewer/tests/desktop.gd` uses the viewer on the PC with

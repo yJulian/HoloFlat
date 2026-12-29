@@ -254,7 +254,7 @@ cd cloudflare
 npm ci                                       # puts wrangler, the tool of Cloudflare, into this folder
 npx wrangler login
 npx wrangler deploy                          # shows the address: meet.<your name there>.workers.dev
-npx wrangler secret put MEET_PASSWORD        # small letters, digits, dots and hyphens
+npx wrangler secret put MEET_PASSWORD        # letters (no umlauts), digits, dots and hyphens
 ```
 
 That already works for most networks. For the relay, create a TURN key in the

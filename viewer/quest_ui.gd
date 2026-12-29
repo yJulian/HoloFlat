@@ -538,16 +538,17 @@ func show_keypad(title: String, hint: String, value: String, length: int, dot: b
 	return _start(title, _row(44, [left, grid]), back)
 
 
-## Letters instead of digits. Nothing at all is fine as well. ddress: small letters, digits and what else a server
-## or its password needs.
+## Letters instead of digits. Nothing at all is fine as well. `address`: small letters, digits and what else a server
+## or its password needs. `capitals`: with a button that changes between small and capital letters.
 func show_letters(title: String, hint: String, value: String, length: int, confirm: String, done: Callable, back: Callable,
-		address := false) -> int:
+		address := false, capitals := false) -> int:
 	var shown := _line("", 32 if address else 46, TEXT, 600)
 	shown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var field := PanelContainer.new()
 	field.add_theme_stylebox_override("panel", box(RAIL, 24, 18, LINE_HOVER))
 	field.add_child(shown)
 	var text := [value] # an array, because lambdas copy plain values
+	var big := [false]
 	shown.text = value if value != "" else " "
 	var keys := ("1234567890abcdefghijklmnopqrstuvwxyz.-:" if address else "ABCDEFGHIJKLMNOPQRSTUVWXYZ").split("")
 	keys.push_back("erase")
@@ -555,7 +556,10 @@ func show_letters(title: String, hint: String, value: String, length: int, confi
 		if k == "erase":
 			text[0] = text[0].left(-1)
 		elif text[0].length() < length and not (k == " " and (text[0] == "" or text[0].ends_with(" "))):
-			text[0] += k if address or text[0] == "" or text[0].ends_with(" ") else k.to_lower()
+			if address:
+				text[0] += k.to_upper() if big[0] else k
+			else:
+				text[0] += k if text[0] == "" or text[0].ends_with(" ") else k.to_lower()
 		shown.text = text[0] if text[0] != "" else " "
 	var grid := GridContainer.new()
 	grid.columns = 10 if address else 9
@@ -571,12 +575,19 @@ func show_letters(title: String, hint: String, value: String, length: int, confi
 			b.icon = load("res://icons/erase.svg")
 			b.expand_icon = true
 		grid.add_child(b)
-	var space := button("Space", type.bind(" "))
-	space.custom_minimum_size.x = 360
-	var ok := button(confirm, func() -> void: done.call(text[0].strip_edges()), true)
-	var last := _row(18, [ok] if address else [space, ok])
-	if address:
-		space.free()
+	var last := _row(18)
+	if not address:
+		var space := button("Space", type.bind(" "))
+		space.custom_minimum_size.x = 360
+		last.add_child(space)
+	if capitals:
+		var other := button("ABC", func() -> void: big[0] = not big[0])
+		other.pressed.connect(func() -> void:
+			for b: Button in grid.get_children():
+				b.text = b.text.to_upper() if big[0] else b.text.to_lower()
+			other.text = "abc" if big[0] else "ABC")
+		last.add_child(other)
+	last.add_child(button(confirm, func() -> void: done.call(text[0].strip_edges()), true))
 	last.alignment = BoxContainer.ALIGNMENT_CENTER
 	var column := _column(20, [label(hint, 25, MUTED), field, grid, last])
 	column.alignment = BoxContainer.ALIGNMENT_CENTER

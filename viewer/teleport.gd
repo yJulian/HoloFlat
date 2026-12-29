@@ -17,6 +17,7 @@ var _lowest := 0.0
 var _highest := 0.0
 var _start := Vector3.ZERO
 var _flat: Array[Vector3] = [] # the only place of a file without a floor plan
+var _rose_through := false # the arc that is followed came through a floor from below
 
 
 func setup(manifest: Dictionary) -> void:
@@ -72,6 +73,7 @@ func _places(p: Vector3) -> Array:
 ## Returns { points, hit, valid }. The arc goes through everything where nobody walked, so from a gallery it comes
 ## to the floor below. `hit` is only meaningful when `valid` is true.
 func aim(from: Vector3, direction: Vector3) -> Dictionary:
+	_rose_through = false
 	var points := PackedVector3Array([from])
 	var p := from
 	var v := direction.normalized() * 7.0
@@ -92,13 +94,11 @@ func _crossed(p: Vector3, q: Vector3) -> Variant:
 	var a := p
 	for i in n:
 		var b := p.lerp(q, (i + 1.0) / n)
-		var places := _places(b)
-		if places.is_empty() or b.y > (places[0] as Vector3).y: # nothing to land on, or above all of it
-			a = b
-			continue
-		for spot: Vector3 in places:
+		for spot: Vector3 in _places(b):
+			if b.y > spot.y:
+				_rose_through = _rose_through or a.y <= spot.y + RISER and _is_below(a, spot.y)
 			# From above, or from the side into the front of a step.
-			if b.y <= spot.y and (a.y > spot.y or b.y > spot.y - RISER and _can_step(a, spot.y)):
+			elif a.y > spot.y or b.y > spot.y - RISER and _can_step(a, spot.y):
 				var own := _key(b.x, b.z) == _key(spot.x, spot.z)
 				return Vector3(b.x, spot.y, b.z) if own or _floors.is_empty() else spot # the middle of the cell
 		a = b
@@ -106,9 +106,14 @@ func _crossed(p: Vector3, q: Vector3) -> Variant:
 
 
 ## Whether the arc was above a floor before from which one can step up to this height. Otherwise it comes from below, and
-## what it runs into is the ceiling.
+## what it runs into is the ceiling. Floors are not quite even, so an arc on its way up through one can be above one cell and
+## below the next.
 func _can_step(a: Vector3, y: float) -> bool:
-	return _places(a).any(func(spot: Vector3) -> bool: return spot.y < y - 0.02 and spot.y >= y - RISER and a.y > spot.y)
+	return not _rose_through and _places(a).any(func(spot: Vector3) -> bool: return spot.y < y and spot.y >= y - RISER and a.y > spot.y)
+
+
+func _is_below(a: Vector3, y: float) -> bool:
+	return _places(a).any(func(spot: Vector3) -> bool: return absf(spot.y - y) <= RISER and a.y <= spot.y)
 
 
 ## Where a straight line, such as the one below the mouse, first comes down on a free place, or null.
@@ -116,6 +121,7 @@ func floor_along(from: Vector3, direction: Vector3) -> Variant:
 	var d := direction.normalized()
 	if d.y > -0.001:
 		return null
+	_rose_through = false
 	var p := from
 	for i in 60: # up to 30 m
 		var q := p + d * 0.5

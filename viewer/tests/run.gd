@@ -246,6 +246,30 @@ func places_to_go() -> void:
 		r = gap.aim(Vector3(0.6 + x * 0.1, 1.3, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(45)))
 		through += int(r.valid and r.hit.y > 1.0)
 	check(through == 0, "places: %d of 20 arcs go through the ceiling" % through)
+	# Floors as they are measured, a centimetre or two from cell to cell.
+	var uneven := func(x: int) -> float: return 2.5 + [0.0, 0.02, -0.02, 0.01, -0.01, 0.02][x * 7 % 6]
+	var storeys := plan(strip(0, 24, func(_x: int) -> float: return 0.0) + strip(0, 24, uneven))
+	through = 0
+	var lost := 0
+	for x in 40:
+		for pitch in range(30, 50):
+			r = storeys.aim(Vector3(0.6 + x * 0.025, 1.3, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(pitch)))
+			var top := -INF # before it lands
+			for i in r.points.size() - 1:
+				top = maxf(top, r.points[i].y)
+			through += int(r.valid and r.hit.y > 1.0 and top <= r.hit.y)
+		for pitch in range(-60, 20):
+			r = storeys.aim(Vector3(0.6 + x * 0.025, 3.7, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(pitch)))
+			lost += int(r.hit.x < 5.8 and (not r.valid or r.hit.y < 1.0))
+	check(through == 0, "places: %d arcs go through an uneven ceiling" % through)
+	check(lost == 0, "places: %d arcs fall through an uneven floor" % lost)
+	var ramp := plan(strip(0, 40, func(x: int) -> float: return x * 0.01))
+	lost = 0
+	for x in 40:
+		for pitch in range(-60, 20):
+			r = ramp.aim(Vector3(0.6 + x * 0.025, 1.3, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(pitch)))
+			lost += int(r.hit.x < 9.8 and not r.valid)
+	check(lost == 0, "places: %d arcs fall through a gentle ramp" % lost)
 	r = t.aim(Vector3(4.0, 2.74 + 1.3, 0.5), Vector3(1, -0.2, 0))
 	check(r.valid and r.hit.x > 6.0 and r.hit.y < 1.0, "places: over the railing to the floor below")
 	check(not t.aim(Vector3(40.0, 1.4, 0.5), Vector3.FORWARD).valid, "places: not far outside")

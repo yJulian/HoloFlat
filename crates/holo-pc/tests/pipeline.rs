@@ -190,6 +190,12 @@ fn a_flat_room_has_one_height_whatever_the_tracking_and_the_depth_maps() {
     let rec = flat_room(&t);
     let mut blind = rec.clone();
     blind.depths.clear();
+    // The sensor stopped early, and the few maps there are do not fit.
+    let mut few = shifted(&rec, 0.15);
+    few.images = rec.images.clone();
+    few.depths.truncate(rec.images.len() / 5);
+    assert!(!few.depths.is_empty());
+    assert!(holo_pc::floor::walkable(&few, 0.25).0.iter().all(|c| c[1] == 0.0), "too few depth maps");
     for dy in [-0.3, -0.09, 0.07, 0.2] {
         let (cells, _) = holo_pc::floor::walkable(&shifted(&rec, dy), 0.25);
         assert_eq!(heights(&cells), 1, "with depth maps, shifted by {dy}: {cells:?}");

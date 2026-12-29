@@ -227,8 +227,14 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
 pub fn save_holo(output: &Path, splats: &[Splat], opt: &WriteOptions) -> Result<Manifest> {
     let tmp = output.with_extension("holo.part");
     let manifest = write_holo(BufWriter::new(File::create(&tmp)?), splats, opt)?;
+    flush(&tmp)?;
     std::fs::rename(&tmp, output)?;
     Ok(manifest)
+}
+
+/// Waits until a file is really on the disk. If it replaces another one afterwards, a power cut leaves one of the two.
+fn flush(file: &Path) -> Result<()> {
+    Ok(File::options().write(true).open(file)?.sync_all()?)
 }
 
 /// The scan is safe already, so nothing that goes wrong here costs more than the levels.
@@ -254,6 +260,8 @@ fn correct_floor(recording: &Path, manifest: &mut Manifest) {
     }
 }
 
+const CHANGED: &str = "it was changed in the meantime";
+
 /// Improves a finished scan without computing it again: one with more splats than a headset draws gets levels with fewer,
 /// and the floor gets its real height. That needs `recording`, the folder it was made from, if that is still there. None if
 /// there was nothing to do. `force` makes the levels again, and also for small scans.
@@ -270,17 +278,20 @@ pub fn optimize(scan: &Path, recording: Option<&Path>, force: bool, watch: raw::
     let mut files = vec![];
     let missing = old.splat_count > HEADSET_SPLATS as u64 && old.chunks.iter().all(|c| c.levels.is_empty());
     if force || missing {
-        let (_, splats) = read_splats(open()?)?;
+        let (now, splats) = read_splats(open()?)?;
+        anyhow::ensure!(now == old, CHANGED);
         files = lod::add(&mut new.chunks, &splats, watch)?;
     }
     if new == old && files.is_empty() {
         return Ok(None);
     }
-    let part = scan.with_extension("optimized.part");
+    // The window and the command may do the same at the same time, and must not write into one file.
+    let part = scan.with_extension(format!("{}.part", server::random_hex(8)?));
     let write = || -> Result<()> {
         let out = BufWriter::new(File::create(&part)?);
         rewrite(open()?, out, &new, |name| files.is_empty() || !name.starts_with("levels/"), &files)?;
-        anyhow::ensure!(state()? == before, "it was computed again in the meantime");
+        flush(&part)?; // takes a while, so before the last look
+        anyhow::ensure!(state()? == before, CHANGED);
         std::fs::rename(&part, scan).with_context(|| format!("cannot replace {}", scan.display()))
     };
     write().inspect_err(|_| drop(std::fs::remove_file(&part)))?;

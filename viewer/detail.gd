@@ -12,7 +12,7 @@ var automatic: Automatic # for the scan that is open
 var _choices: Settings
 var _xr: OpenXRInterface # null without a headset, then nothing is measured
 var _scan := {} # what the scan tells about itself
-var _before := [] # the same two for the scan before
+var _before := [{}, null] # the same two for the scan before
 var _frames := 0
 var _since := 0
 var _logged := [0, 0.0] # frames and seconds since the last line in the log
@@ -29,14 +29,22 @@ func _init(choices: Settings) -> void:
 func begin(about: Dictionary) -> int:
 	_before = [_scan, automatic]
 	_scan = about
-	automatic = Automatic.new(HoloFile.offers(about), _choices.of("automatic").get(_kind(), {}))
+	_renew()
 	return budget()
 
 
 ## It could not be opened, so the one before is still there.
 func undo() -> void:
+	var renewed: bool = _before[1] == null
 	_scan = _before[0]
 	automatic = _before[1]
+	if renewed:
+		_renew()
+
+
+## Goes by what the settings know about this headset.
+func _renew() -> void:
+	automatic = Automatic.new(HoloFile.offers(_scan), _choices.of("automatic").get(_kind(), {}))
 
 
 ## 0: all.
@@ -51,7 +59,8 @@ func _kind() -> String:
 
 func _on_choice(name_: String) -> void:
 	if name_ == "automatic" and _choices.of("automatic").is_empty(): # it was told to forget everything
-		begin(_scan)
+		_before[1] = null
+		_renew()
 	elif name_ != "headset_splats":
 		return
 	changed.emit()
@@ -63,7 +72,8 @@ func _notification(what: int) -> void:
 		var before: Dictionary = _choices.of("automatic")
 		_choices.read()
 		if _choices.of("automatic") != before:
-			begin(_scan)
+			_before[1] = null
+			_renew()
 		changed.emit()
 
 

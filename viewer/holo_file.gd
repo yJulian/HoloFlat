@@ -36,7 +36,7 @@ static func about(path: String) -> Dictionary:
 		return {}
 	var m: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
 	zip.close()
-	return m if m is Dictionary and m.get("format") == "holoflat" and int(m.get("version", 0)) == 1 else {}
+	return m if m is Dictionary and m.get("format") == "holoflat" and int(m.get("version", 0)) == 1 and _are_parts(m.get("chunks")) else {}
 
 
 ## Large scans are in the file several times, with fewer and fewer splats. All of these as {"name", "count", "files"}.
@@ -45,7 +45,7 @@ static func versions(of: Dictionary) -> Array[Dictionary]:
 	var levels: Variant = of.chunks.map(_levels).min()
 	for n in (levels if levels != null else 0):
 		all.push_back(_version("level %d" % (n + 1), of.chunks.map(func(c: Dictionary) -> Dictionary: return c.levels[n])))
-	if of.get("lite") is Dictionary:
+	if of.get("lite") is Dictionary and _are_parts(of.lite.get("chunks")):
 		all.push_back(_version("lite", of.lite.chunks))
 	return all
 
@@ -56,9 +56,17 @@ static func _levels(c: Dictionary) -> int:
 	if not list is Array:
 		return 0
 	for i in list.size():
-		if not list[i] is Dictionary or not list[i].get("file") is String or not (list[i].get("count") is float or list[i].get("count") is int):
+		if not _is_part(list[i]):
 			return i
 	return list.size()
+
+
+static func _is_part(p: Variant) -> bool:
+	return p is Dictionary and p.get("file") is String and (p.get("count") is float or p.get("count") is int)
+
+
+static func _are_parts(list: Variant) -> bool:
+	return list is Array and list.all(_is_part)
 
 
 static func _version(name_: String, parts: Array) -> Dictionary:
@@ -110,6 +118,8 @@ func read(path: String, budget: int) -> void:
 		error = "This is not a HoloFlat file."
 	elif int(parsed.get("version", 0)) != 1:
 		error = "The file needs a newer version of HoloFlat."
+	elif not _are_parts(parsed.get("chunks")):
+		error = "The file is damaged (manifest.json)."
 	else:
 		manifest = parsed
 		error = _read_version(zip, budget)

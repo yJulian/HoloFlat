@@ -52,6 +52,11 @@ impl Columns {
         // Neighbours at this distance in pixels decide whether a place is flat; every second pixel is looked at.
         const SPAN: usize = 4;
         let mut all = Self::default();
+        // There is one for about every other photo. If the sensor stopped early, the way without them would be worked out
+        // from the few there are, which is worse than from the head alone.
+        if rec.depths.len() * 4 < rec.images.len() {
+            return all;
+        }
         for d in &rec.depths {
             let Ok(depth) = rec.read_depth(d) else { continue };
             let (w, h) = (d.w as usize, d.h as usize);

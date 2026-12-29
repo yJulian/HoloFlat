@@ -23,7 +23,7 @@ var _start := START # the most that ran well so far
 var _too_much := 0 # the least that did not, 0: nothing yet
 var _tries := 0 # how often that was found out
 var _rose := false # the last change was to more
-var _quiet := 0.0 # calm seconds since that change
+var _quiet := 0.0 # calm seconds since the last change, also those of other scans
 var _settle := SETTLE
 var _slow := 0.0
 var _calm := 0.0
@@ -39,15 +39,16 @@ func _init(offers: Array[int], known_ := {}) -> void:
 		_start = maxi(_steps[0], known_.start)
 		_too_much = maxi(0, known_.too_much)
 		_tries = clampi(known_.tries, 1, 9) if known_.get("tries") is int else 1
+		_quiet = known_.calm * 60.0 if known_.get("calm") is int else 0.0
 	budget = _steps[0]
 	for n in _steps:
 		if n <= _start and _is_possible(n):
 			budget = n
 
 
-## For the next scan of this kind.
+## For the next scan of this kind. Only whole minutes, so that it does not have to be written all the time.
 func known() -> Dictionary:
-	return { "start": _start, "too_much": _too_much, "tries": _tries }
+	return { "start": _start, "too_much": _too_much, "tries": _tries, "calm": int(_quiet / 60.0) }
 
 
 func _is_possible(n: int) -> bool:
@@ -75,7 +76,10 @@ func feed(seconds: float, fps: float, wanted: float) -> bool:
 		_slow += seconds
 		if _slow < PATIENCE or at == 0:
 			return false
-		_tries = _tries + 1 if _rose else maxi(_tries, 1)
+		if _rose:
+			_tries += 1
+		elif _tries == 0 or budget < _too_much * ALIKE:
+			_tries = 1 # the others were about a larger number
 		_too_much = budget
 		budget = _steps[at - 1]
 		_start = mini(_start, budget)

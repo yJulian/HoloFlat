@@ -5,11 +5,13 @@ use holo_format::{ply, read_splats, write_holo, Manifest, Splat, WriteOptions};
 use holo_pc::backend::{Backend, Job};
 use holo_pc::recording::Recording;
 use holo_pc::{import_ply, optimize, optimize_all, save_holo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
 struct Temp(PathBuf);
 impl Temp {
@@ -244,4 +246,61 @@ fn an_old_scan_gets_its_real_floor() {
     holo_pc::demo::write(&flat, 12).unwrap();
     save_holo(&file, &floor(3000), &WriteOptions { walkable: vec![[0.1, 0.0, 0.1]], ..Default::default() }).unwrap();
     assert!(optimize(&file, Some(&flat), false, &|_| true).unwrap().is_none());
+}
+
+/// The window and the command at the same time. Both write at the same moment, as they wait for each other first.
+#[test]
+fn two_at_once_do_not_spoil_the_scan() {
+    let t = Temp::new("optimize-two");
+    let (recording, file) = (t.0.join("rec"), t.0.join("a.holo"));
+    holo_pc::demo::write_stairs(&recording).unwrap();
+    for _ in 0..3 {
+        old(&file, LARGE);
+        let both = Barrier::new(2);
+        let go = |with: Option<&Path>| {
+            let first = Cell::new(true);
+            let watch = |_| {
+                if first.replace(false) {
+                    both.wait();
+                    std::thread::sleep(Duration::from_secs(2)); // longer than the merging takes
+                }
+                true
+            };
+            optimize(&file, with, false, &watch).map(|m| m.is_some()).map_err(|e| format!("{e:#}"))
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| go(None));
+            let b = go(Some(&recording));
+            (a.join().unwrap(), b)
+        });
+        assert!(a == Ok(true) || b == Ok(true), "{a:?} {b:?}");
+        assert!(has_levels(&checked(&file).0));
+        assert_eq!(names(&t.0), ["a.holo", "rec"], "nothing is left over");
+    }
+}
+
+/// Computations that end all the time while the scan is being optimized.
+#[test]
+fn a_scan_that_changes_meanwhile_is_left_alone() {
+    let t = Temp::new("optimize-changes");
+    let file = t.0.join("a.holo");
+    old(&file, 3000);
+    let end = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            for n in (0..).map(|i| 3000 - i % 2 * 2000) {
+                if end.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Windows may refuse for a moment while somebody else replaces it.
+                let _ = save_holo(&file, &floor(n), &WriteOptions::default());
+            }
+        });
+        for _ in 0..150 {
+            let _ = optimize(&file, None, true, &|_| true); // may fail, but not panic
+        }
+        end.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+    });
+    assert!([1000, 3000].contains(&checked(&file).1.len()));
 }

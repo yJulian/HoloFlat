@@ -25,6 +25,7 @@ func _run() -> void:
 	fast()
 	disturbed()
 	other_scans()
+	undone()
 	settings()
 	if OS.get_cmdline_user_args().has("--headset-ui"):
 		await room()
@@ -91,6 +92,26 @@ func scan(name_: String, full: int, lite: int, levels: bool) -> String:
 	return path
 
 
+## A copy of a scan with another manifest.
+func changed(path: String, change: Callable) -> String:
+	var from := ZIPReader.new()
+	from.open(path)
+	var to := ZIPPacker.new()
+	to.open(path + ".changed")
+	for file in from.get_files():
+		var d := from.read_file(file)
+		if file == "manifest.json":
+			var m: Dictionary = JSON.parse_string(d.get_string_from_utf8())
+			change.call(m)
+			d = JSON.stringify(m).to_utf8_buffer()
+		to.start_file(file)
+		to.write_file(d)
+		to.close_file()
+	from.close()
+	to.close()
+	return path + ".changed"
+
+
 func versions() -> void:
 	const RED := { "full": 1, "lite": 2, "level 1": 11, "level 2": 12, "level 3": 13 }
 	var all := scan("all", 1600, 330, true) # levels of 800, 400 and 200
@@ -131,6 +152,13 @@ func versions() -> void:
 			"a level that is missing does not cost the scan %s" % b.error)
 	var odd := { "chunks": [{ "file": "a", "count": 9, "levels": [{ "file": "b", "count": 4 }, 5] }, { "file": "c", "count": 9, "levels": [{ "file": "d", "count": 4 }, {}] }] }
 	check(HoloFile.versions(odd).size() == 2, "strange levels are left out")
+	for strange: Variant in [{}, { "chunks": 5 }, { "chunks": [{ "file": 3 }] }, 7]:
+		var s := HoloFile.load_file(changed(lite, func(m: Dictionary) -> void: m.lite = strange), 400)
+		check(s.error == "" and s.version.name == "full" and s.positions.size() == 400, "and so is lite: %s %s" % [strange, s.error])
+	for strange: Variant in [null, 5, [7], [{ "file": "splats/00000.hsp" }]]:
+		var path := changed(lite, func(m: Dictionary) -> void: m.chunks = strange)
+		check(HoloFile.load_file(path, 400).error.contains("damaged") and HoloFile.offers(HoloFile.about(path)).is_empty(),
+				"without a list of the splats it is damaged: %s" % [strange])
 	var f := HoloFile.new()
 	f.stopped = true
 	f.read(all, 0)
@@ -180,12 +208,23 @@ func fast() -> void:
 	check(show_for(a, 3, 460_000) == [500_000, 1_000_000, 500_000], "in between: tries more and goes back")
 	a = Automatic.new(LARGE)
 	check(show_for(a, 3, 400_000) == [500_000, 250_000], "the same a little slower")
-	check(a.known() == { "start": 250_000, "too_much": 500_000, "tries": 1 }, "and knows why")
+	var knows := a.known()
+	check(knows.start == 250_000 and knows.too_much == 500_000 and knows.tries == 1, "and knows why")
 	var went := show_for(a, 240, 400_000)
 	check(went == [500_000, 250_000, 500_000, 250_000, 500_000, 250_000, 500_000, 250_000].slice(0, went.size()) and went.size() <= 6,
 			"in four hours it tries again %d times" % (went.size() / 2))
-	var again := Automatic.new(LARGE, a.known())
+	knows = a.known()
+	knows.calm = 0
+	var again := Automatic.new(LARGE, knows)
 	check(again.budget == 250_000 and show_for(again, 45, 9_000_000) == [], "and the next time it does not even try for a long time")
+	a = Automatic.new(LARGE, { "start": 250_000, "too_much": 500_000, "tries": 4, "calm": 0 })
+	check(show_for(a, 1, 150_000) == [125_000] and show_for(a, 5, 400_000).has(250_000), "how often 500,000 were too much says nothing about 250,000")
+	var known := { "start": 100_000, "too_much": 125_000, "tries": 1 }
+	for i in 6:
+		a = Automatic.new(LARGE, known)
+		show_for(a, 2, 9_000_000)
+		known = a.known()
+	check(a.budget > 125_000, "many short visits count together: %d" % a.budget)
 	var gap: Array[int] = [200_000, 1_000_000]
 	check(show_for(Automatic.new(gap), 60, 9_000_000) == [], "five times as many at once are too risky")
 
@@ -229,6 +268,24 @@ func other_scans() -> void:
 	check(Automatic.new([1_000_000] as Array[int]).budget == 300_000, "without other versions some of 1,000,000 are left out")
 	check(Automatic.new([] as Array[int]).budget == 300_000, "300,000 as long as nothing is known")
 	check(Automatic.new(LARGE, { "start": "many" }).budget == 250_000, "strange knowledge does no harm")
+
+
+## A scan could not be opened, and meanwhile the settings forgot what they knew.
+func undone() -> void:
+	var choices := Settings.new(FOLDER.path_join("undone.cfg"))
+	choices.put("automatic", { "room": { "start": 125_000, "too_much": 250_000, "tries": 1, "calm": 0 } })
+	var d := Detail.new(choices)
+	var here := { "chunks": [{ "file": "a", "count": 800_000, "levels": [{ "file": "b", "count": 200_000 }, { "file": "c", "count": 100_000 }] }] }
+	var budget := d.begin(here)
+	var automatic := d.automatic
+	d.begin({ "chunks": [{ "file": "a", "count": 4000 }] })
+	d.undo()
+	check(d.automatic == automatic and d.budget() == budget and budget == 100_000, "a scan that cannot be opened leaves everything as it was")
+	d.begin({ "chunks": [{ "file": "a", "count": 4000 }] })
+	choices.put("automatic", {})
+	d.undo()
+	check(d._scan == here and d.budget() == 200_000, "also if Automatic starts afresh meanwhile: %d" % d.budget())
+	d.free()
 
 
 # --- settings
@@ -291,7 +348,7 @@ func room() -> void:
 	check(main._changing and main.cloud.version.name == "level 1", "the old splats stay while more are loaded")
 	await until(func() -> bool: return not main._changing)
 	check(main.cloud.version.name == "full" and main.cloud.has_order, "then all are shown")
-	check(main.choices.of("automatic").room == { "start": 300_000, "too_much": 0, "tries": 0 }, "what is known is kept")
+	check(main.choices.of("automatic").room == { "start": 300_000, "too_much": 0, "tries": 0, "calm": 0 }, "what is known is kept")
 	for i in 8:
 		main.detail.take(1.0, 30.0, 72.0)
 	await until(func() -> bool: return not main._changing)

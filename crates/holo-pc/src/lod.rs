@@ -162,9 +162,9 @@ fn search(points: &[(Vec3, u32)], side: &[u8], to: Vec3, number: u32, found: &mu
     }
 }
 
-/// Merges the pairs that lose the least until `target` are left.
-fn reduce(mut blobs: Vec<Blob>, target: usize) -> Vec<Blob> {
-    while blobs.len() > target {
+/// Merges the pairs that lose the least until `target` are left, or until it shall `stop`.
+fn reduce(mut blobs: Vec<Blob>, target: usize, stop: &AtomicBool) -> Vec<Blob> {
+    while blobs.len() > target && !stop.load(Ordering::Relaxed) {
         let tree = Neighbours::new(blobs.iter().map(|b| b.at));
         let mut pairs = Vec::with_capacity(blobs.len() * NEAR);
         let mut near = Vec::with_capacity(NEAR + 1);
@@ -181,6 +181,15 @@ fn reduce(mut blobs: Vec<Blob>, target: usize) -> Vec<Blob> {
         for (_, i, j) in pairs {
             let (i, j) = (i as usize, j as usize);
             if merged.len() < most && !gone[i] && !gone[j] {
+                (gone[i], gone[j]) = (true, true);
+                merged.push(blobs[i].with(&blobs[j]));
+            }
+        }
+        // Many in exactly the same place all have the same few neighbours, so hardly any pairs are found among them.
+        if merged.len() * 10 < most {
+            let rest: Vec<_> = tree.points.iter().filter(|p| !gone[p.1 as usize]).collect();
+            for two in rest.chunk_by(|a, b| a.0 == b.0).flat_map(|same| same.chunks_exact(2)).take(most - merged.len()) {
+                let (i, j) = (two[0].1 as usize, two[1].1 as usize);
                 (gone[i], gone[j]) = (true, true);
                 merged.push(blobs[i].with(&blobs[j]));
             }
@@ -210,7 +219,7 @@ pub fn levels(chunks: &[&[Splat]], watch: Watch) -> Result<Vec<Vec<Vec<Splat>>>>
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            blobs = reduce(blobs, (chunk.len() >> n).max(1));
+            blobs = reduce(blobs, (chunk.len() >> n).max(1), &stop);
             list.push(blobs.iter().map(Blob::splat).collect());
         }
         out.lock().unwrap()[order[i]] = list;
@@ -352,6 +361,15 @@ mod tests {
                 assert!(red || blue || s.position.x.max(s.position.z) < 0.35, "{} at {}", s.color, s.position);
             }
         }
+    }
+
+    #[test]
+    fn many_in_one_place_do_not_take_for_ever() {
+        let same: Vec<Splat> = corner(30_000).iter().map(|s| Splat { position: Vec3::ONE, ..*s }).collect();
+        let start = std::time::Instant::now();
+        let all = levels(&[&same], &|_| true).unwrap();
+        assert_eq!(all[0].iter().map(Vec::len).collect::<Vec<_>>(), [15_000, 7500, 3750]);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed()); // it was half a minute
     }
 
     #[test]

@@ -136,8 +136,14 @@ bare walls, comes from the depth maps, and the remaining steps work it out. The 
 took.
 
 The window offers three qualities for new scans. "Adjust" below them sets the limit for the splats, up to 10 million,
-and the steps by hand. Beyond a million, raise "Detail" in the settings of the viewer to see them all. Scans with more
-than 200,000 splats also contain a version for the headset, which cannot draw more smoothly.
+and the steps by hand. Beyond a million, raise "Detail" in the settings of the viewer to see them all.
+
+Scans with more than 200,000 splats also contain versions with fewer: one that was computed for 200,000, and the whole scan with a
+half, a quarter and an eighth, for which similar neighbours are merged. The headset takes what it draws smoothly.
+
+"Optimize all" below the finished scans, or `holoflat optimize`, prepares older scans in the same way within seconds,
+without computing them again. If the recording is still on the PC, it also corrects the height of the floor on stairs. The
+files get up to 90% larger. A scan that is on the headset already has to be loaded again from "On the PC" there.
 
 ### Compute on another PC
 
@@ -165,6 +171,7 @@ cargo build --release --no-default-features
 - `holoflat process <recording> <scan.holo> --backend brush` computes a single recording.
 - `holoflat export-raw <file.holoraw>` packs all recordings, or those whose ids follow. `holoflat import-raw <file.holoraw>`
   adds them on another PC and prints their folders.
+- `holoflat optimize` prepares all finished scans for the headset, or only the files that follow.
 - `holoflat backends` tells whether Brush is found and usable, `holoflat --help` lists the rest.
 
 ### Docker
@@ -207,6 +214,13 @@ In a scan you see your controllers, or your hands with their fingers when you pu
 | Menu, finish a recording | `Y`, `B` or the menu button | Turn the left palm to your face and pinch |
 | Click in the menu | Trigger, `A` or `X` | Pinch |
 | Move through a list | Stick | Pinch and pull |
+
+The menu in a scan also leads back to the start and to the settings. "Splats in a scan" there says how many are drawn: 200,000 to
+1,000,000, everything, or "Automatic", which looks for as many as the headset draws without juddering. On stairs the height
+follows the floor while you walk, which can be switched off. If nobody can stand where you aim, the jump goes to the next
+floor below, so a gallery or the top of the stairs is no trap.
+
+Update the app before the PC program, or both together: older apps find fewer places to stand in new scans with stairs.
 
 While recording, dots on the real surfaces show what is missing: red was photographed only once, yellow
 needs a look from another side, and finished parts have no dots any more. Every spot needs photos from
@@ -352,11 +366,13 @@ cargo run --release -- process <recording> out.holo --backend brush --holdout 8
 `--holdout 8` keeps every 8th photo out of the computation and then tells how closely the scan matches
 it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all corrections, for comparison.
 `holoflat demo <folder> --rough` creates a recording with drift, noise and changing brightness, and
-`cargo run --release --example poses -- <folder>` shows how much of the drift the corrections remove.
+`cargo run --release --example poses -- <folder>` shows how much of the drift the corrections remove. With `--stairs` it has
+stairs, a gallery and a part below the start instead.
 
 ## Tests
 
-`cargo test --workspace` and `godot --headless --path viewer --script tests/run.gd`
+`cargo test --workspace`, `godot --headless --path viewer --script tests/run.gd` and, for the number of splats on the headset,
+`godot --headless --path viewer --script tests/detail.gd -- --headset-ui`
 
 `viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd`, `viewer/tests/meeting.gd` and
 `viewer/tests/direct.gd` test the headset app on the desktop, `viewer/tests/desktop.gd` uses the viewer on the PC with

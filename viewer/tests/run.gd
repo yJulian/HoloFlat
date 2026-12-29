@@ -193,21 +193,90 @@ func line_of_sight() -> void:
 	check(Tape.words(0.426) == "43 cm" and Tape.words(0.997) == "1.00 m" and Tape.words(2.5) == "2.50 m", "lengths in words")
 
 
-func places_to_go() -> void:
-	var t := Teleport.new()
+## Cells of 0.25 m, `from` to `to` along x and one metre along z, at the height `y_of` gives for the number of the cell.
+func strip(from: int, to: int, y_of: Callable) -> Array:
 	var cells := []
-	for x in 4: # one metre on each of two storeys
-		cells.push_back([x * 0.25 + 0.125, 0.0, 0.125])
-		cells.push_back([x * 0.25 + 0.125, 2.7, 0.125])
-	t.setup({ "walk_cell": 0.25, "walkable": cells, "spawn": { "position": [0.0, 0.0, 0.0] } })
-	var down: Variant = t.floor_along(Vector3(0.5, 1.6, 1.7), Vector3(0, -1, -1).normalized())
-	check(down != null and down.is_equal_approx(Vector3(0.5, 0, 0.1)), "places: the floor below the mouse")
-	check(t.floor_along(Vector3(0, 1.6, 0), Vector3.UP) == null, "places: none above")
-	check(is_equal_approx(t.floor_along(Vector3(0.5, 4.3, 0.1), Vector3.DOWN).y, 2.7), "places: the upper floor hides the lower one")
-	check(t.nearest(Vector3(0.5, 0, 0.1), 1.0).is_equal_approx(Vector3(0.5, 0, 0.1)), "places: free ground is taken as it is")
-	check(t.nearest(Vector3(1.6, 0.9, 0.125), 1.0).is_equal_approx(Vector3(0.875, 0, 0.125)), "places: otherwise the closest free one")
-	check(t.nearest(Vector3(3.0, 0, 0), 1.0) == null, "places: but not far away")
-	check(is_equal_approx(t.nearest(Vector3(1.2, 3.5, 0.125), 1.0).y, 2.7), "places: on the same storey")
+	for x in range(from, to):
+		for z in 4:
+			cells.push_back([x * 0.25 + 0.125, y_of.call(x), z * 0.25 + 0.125])
+	return cells
+
+
+func plan(cells: Array) -> Teleport:
+	var t := Teleport.new()
+	t.setup({ "walk_cell": 0.25, "walkable": cells, "spawn": { "position": [0.1, 0.0, 0.1] } })
+	return t
+
+
+## Arcs from a hand at `hand` in all directions: how many end on a place above `y` and how many below.
+func throw_all(t: Teleport, hand: Vector3, y: float) -> Array[int]:
+	var count: Array[int] = [0, 0, 0]
+	for yaw in 72:
+		for pitch in range(-85, 86, 5):
+			var d := Vector3.FORWARD.rotated(Vector3.RIGHT, deg_to_rad(pitch)).rotated(Vector3.UP, deg_to_rad(yaw * 5.0))
+			var r := t.aim(hand, d)
+			count[0 if not r.valid else 1 if r.hit.y > y else 2] += 1
+	return count
+
+
+func places_to_go() -> void:
+	var old := plan(strip(0, 12, func(_x: int) -> float: return 0.0) + strip(10, 24, func(_x: int) -> float: return 2.7))
+	var from := Vector3(2.6, 2.7 + 1.3, 0.5)
+	var seen := throw_all(old, from, 1.0)
+	print("     two storeys, old file, from the upper one: %d arcs end red, %d above, %d below" % [seen[0], seen[1], seen[2]])
+	check(seen[2] > 40, "places: down from above in an old file")
+	# A floor at 0.03 m, a gallery at 2.74 m over it, and a stair from the floor, 16 cm a step, up to 2.56 m.
+	var stairs := strip(0, 33, func(_x: int) -> float: return 0.03) + strip(10, 24, func(_x: int) -> float: return 2.74) \
+			+ strip(33, 49, func(x: int) -> float: return 0.16 * (x - 32))
+	var t := plan(stairs)
+	seen = throw_all(t, Vector3(4.0, 2.74 + 1.3, 0.5), 1.0)
+	check(seen[2] > 40 and seen[1] > 40, "places: down from above in a new one, and still on the own floor")
+	var r := t.aim(Vector3(2.0, 1.5, 0.5), Vector3.DOWN)
+	check(r.valid and is_equal_approx(r.hit.y, 0.03), "places: straight down lands on the floor of the cell")
+	r = t.aim(Vector3(7.0, 1.3, 0.5), Vector3(1, 0.3, 0))
+	check(r.valid and r.hit.x > 8.25 and absf(r.hit.y - 0.16 * (floori(r.hit.x / 0.25) - 32)) < 0.001, "places: up a stair, on the step that was hit")
+	r = t.aim(Vector3(7.0, 1.0, 0.5), Vector3(1, 0.0, 0))
+	check(r.valid and r.hit.x > 8.25 and r.hit.y > 0.3, "places: into the front of a step")
+	r = t.aim(Vector3(2.7, 1.5, 0.5), Vector3(0.3, -1, 0))
+	check(r.valid and is_equal_approx(r.hit.y, 0.03), "places: below a gallery it lands below")
+	r = t.aim(Vector3(4.0, 2.74 + 1.3, 0.5), Vector3(1, -0.2, 0))
+	check(r.valid and r.hit.x > 6.0 and r.hit.y < 1.0, "places: over the railing to the floor below")
+	check(not t.aim(Vector3(40.0, 1.4, 0.5), Vector3.FORWARD).valid, "places: not far outside")
+	var pit := plan(strip(0, 8, func(_x: int) -> float: return 0.0) + strip(8, 32, func(_x: int) -> float: return -1.2))
+	r = pit.aim(Vector3(1.0, 1.3, 0.5), Vector3(1, -0.2, 0))
+	check(r.valid and r.hit.x > 2.0 and is_equal_approx(r.hit.y, -1.2), "places: a floor below 0")
+	check(not pit.aim(Vector3(1.0, -1.0, 0.5), Vector3.DOWN).valid, "places: and nothing below that")
+	# Where one stands
+	check(t.nearest(Vector3(0.5, 0.03, 0.1), 1.0).is_equal_approx(Vector3(0.5, 0.03, 0.1)), "places: free ground is taken as it is")
+	check(t.nearest(Vector3(0.6, 0.0, 1.4), 1.0).is_equal_approx(Vector3(0.625, 0.03, 0.875)), "places: otherwise the closest free one")
+	check(t.nearest(Vector3(20.0, 0, 0), 1.0) == null, "places: but not far away")
+	check(is_equal_approx(t.nearest(Vector3(4.0, 3.5, 0.125), 1.0).y, 2.74), "places: on the same storey")
+	check(is_equal_approx(t.nearest(Vector3(9.0, 1.0, 0.5), 0.5).y, 0.64), "places: the step that is there")
+	check(is_equal_approx(t.level_at(Vector3(4.0, 4.0, 0.5)), 2.74) and is_equal_approx(t.level_at(Vector3(4.0, 1.6, 0.5)), 0.03),
+			"places: the floor below a place")
+	var down: Variant = t.floor_along(Vector3(2.0, 1.6, 1.7), Vector3(0, -1, -1).normalized())
+	check(down != null and absf(down.y - 0.03) < 0.001 and absf(down.z - 0.1) < 0.1, "places: the floor below the mouse")
+	check(t.floor_along(Vector3(2.0, 1.6, 0.5), Vector3.UP) == null, "places: none above")
+	check(is_equal_approx(t.floor_along(Vector3(4.0, 5.0, 0.5), Vector3.DOWN).y, 2.74), "places: the gallery hides the floor below it")
+	check(is_equal_approx(t.floor_along(Vector3(2.0, 1.6, 0.5), Vector3(1, -0.3, 0)).y, 0.03), "places: also from a long way off")
+	# Walking
+	check(absf(t.follow(Vector3(9.0, 1.6, 0.5), 0.5) - 0.64) < 0.17, "walking: the floor of a stair, mixed from the cells around")
+	check(is_nan(t.follow(Vector3(9.0, 1.6, 0.5), 0.0)), "walking: not up a whole stair at once")
+	var table := plan(strip(0, 8, func(_x: int) -> float: return 0.0) + strip(8, 12, func(_x: int) -> float: return 0.75))
+	check(is_nan(table.follow(Vector3(2.5, 1.6, 0.5), 0.0)), "walking: not up a table")
+	check(is_equal_approx(table.follow(Vector3(2.5, 1.6, 0.5), 0.75), 0.75), "walking: but along it, when one is on it")
+	check(is_nan(t.follow(Vector3(30.0, 1.6, 0.5), 0.0)), "walking: nothing where nobody walked")
+	check(Teleport.lift(0.03, 1.0) == 0.0 and Teleport.lift(-0.04, 1.0) == 0.0, "walking: a few centimetres move nothing")
+	check(Teleport.lift(0.4, 0.0) == 0.0, "walking: sitting still moves nothing")
+	check(is_equal_approx(Teleport.lift(0.4, 0.1), 0.08) and is_equal_approx(Teleport.lift(-0.4, 0.1), -0.08), "walking: as far as the way goes")
+	check(is_equal_approx(Teleport.lift(0.1, 1.0), 0.1), "walking: and no further than the floor")
+	# Imported files have no floor plan
+	var none := plan([])
+	r = none.aim(Vector3(1, 1.5, 1), Vector3(0, -0.5, -1))
+	check(r.valid and is_equal_approx(r.hit.y, 0.0), "no plan: the whole ground level is free")
+	check(none.nearest(Vector3(3, 1.0, 3), 0.5).is_equal_approx(Vector3(3, 0, 3)) and is_zero_approx(none.level_at(Vector3(3, 1.6, 3))),
+			"no plan: also for a click")
+	check(is_nan(none.follow(Vector3(3, 1.6, 3), 0.0)), "no plan: and the floor stays")
 
 
 ## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.

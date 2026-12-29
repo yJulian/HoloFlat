@@ -47,6 +47,7 @@ func _run() -> void:
 	await looking()
 	await zooming()
 	await walking()
+	await stairs()
 	await going()
 	await overview()
 	await flying()
@@ -168,6 +169,34 @@ func walking() -> void:
 	check(desktop.settings.of("speed") > speed, "Ctrl and wheel walk faster")
 	desktop.settings.put("speed", speed)
 	await tap(KEY_R)
+
+
+## Walking over a stair that is only in the floor plan in memory, as if the scan had one.
+func stairs() -> void:
+	var manifest: Dictionary = controls.file.manifest
+	var kept := [controls._eye, controls._look, controls.ground()]
+	var at: Vector3 = controls._eye
+	var way := signf(controls.file.core().get_center().x - at.x) # towards the middle, so that there is room
+	controls._look = Vector2(-PI / 2.0 * way, 0.0) # forward is along x
+	var first := floori(at.x / 0.25)
+	var cells := []
+	for x in range(first - 8, first + 8):
+		for z in range(floori(at.z / 0.25) - 4, floori(at.z / 0.25) + 5):
+			cells.push_back([(x + 0.5) * 0.25, maxf(0.0, (x - first) * way * 0.1) + controls.ground(), (z + 0.5) * 0.25])
+	var stair: Dictionary = manifest.duplicate()
+	stair.walkable = cells
+	controls.teleport.setup(stair)
+	var floor_ := controls.ground()
+	await hold(KEY_W, 0.8)
+	await wait(0.5)
+	var rose: float = controls.ground() - floor_
+	check(rose > 0.3, "a stair in the floor plan raises the floor while walking: %.2f m" % rose)
+	check(absf(controls._eye.y - controls.ground() - desktop.settings.of("eye_height")) < 0.01, "and the eyes stay at the same height above it")
+	controls.teleport.setup(manifest)
+	controls._eye = kept[0]
+	controls._look = kept[1]
+	controls._floor = kept[2]
+	await wait(0.3)
 
 
 func going() -> void:

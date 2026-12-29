@@ -303,7 +303,7 @@ func places_to_go() -> void:
 	check(is_equal_approx(t.floor_along(Vector3(2.0, 1.6, 0.5), Vector3(1, -0.3, 0)).y, 0.03), "places: also from a long way off")
 	# Walking
 	check(absf(t.follow(Vector3(9.0, 1.6, 0.5), 0.5) - 0.64) < 0.17, "walking: the floor of a stair, mixed from the cells around")
-	check(is_nan(t.follow(Vector3(8.0, 1.6, 0.5), 0.0)), "walking: not up a whole stair at once")
+	check(is_nan(t.follow(Vector3(10.0, 1.6, 0.5), 0.0)), "walking: not up a whole stair at once")
 	var table := plan(strip(0, 8, func(_x: int) -> float: return 0.0) + strip(8, 12, func(_x: int) -> float: return 0.75))
 	check(is_nan(table.follow(Vector3(2.5, 1.6, 0.5), 0.0)), "walking: not up a table")
 	check(is_equal_approx(table.follow(Vector3(2.5, 1.6, 0.5), 0.75), 0.75), "walking: but along it, when one is on it")

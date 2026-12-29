@@ -251,6 +251,7 @@ relay are free. Needed: an account there and [Node](https://nodejs.org).
 
 ```powershell
 cd cloudflare
+npm ci                                       # puts wrangler, the tool of Cloudflare, into this folder
 npx wrangler login
 npx wrangler deploy                          # shows the address: meet.<your name there>.workers.dev
 npx wrangler secret put MEET_PASSWORD        # small letters, digits, dots and hyphens
@@ -328,7 +329,7 @@ it, in decibels. More is better, and 1 dB is visible. `--raw` leaves out all cor
 `viewer/tests/direct.gd` test the headset app on the desktop, `viewer/tests/desktop.gd` uses the viewer on the PC with
 mouse and keyboard. The first lines of each file say how to start it.
 
-The Worker has to pass the same test as the server. In one terminal, from `cloudflare`:
+The Worker has to pass the same test as the server. In one terminal, from `cloudflare` after `npm ci`:
 `npx wrangler dev --port 47122 --var MEET_PASSWORD:pass`. In another one, with `MEET_TEST_PORT` set to `47122`:
 `cargo test -p holo-meet`.
 

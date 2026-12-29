@@ -7,6 +7,7 @@ pub mod depth;
 pub mod draw;
 pub mod fixer;
 pub mod lan;
+pub mod lod;
 pub mod meeting;
 pub mod photos;
 pub mod prepare;
@@ -21,7 +22,7 @@ pub mod usb;
 use anyhow::{Context, Result};
 use backend::{Backend, Job};
 use fixer::Repairer;
-use holo_format::{ply, write_holo, Manifest, Spawn, Splat, WriteOptions};
+use holo_format::{ply, read_manifest, read_splats, rewrite, write_holo, Manifest, Spawn, Splat, WriteOptions};
 use recording::Recording;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
@@ -56,7 +57,7 @@ pub fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// What a Quest 3 draws smoothly, BUDGET_HEADSET in viewer/main.gd.
+/// What a Quest 3 draws smoothly, BUDGET_HEADSET in viewer/main.gd. Larger scans get levels with fewer splats.
 const HEADSET_SPLATS: u32 = 200_000;
 /// Steps for growing from there to the whole scan, as a share of the steps before.
 const GROW_STEPS: f32 = 0.5;
@@ -212,6 +213,8 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
         ..Default::default()
     };
     let manifest = save_holo(output, &splats, &opt)?;
+    (job.progress)(1.0, "Preparing the scan for the headset");
+    let manifest = add_levels(output, manifest, &*job.note, &|_| job.check().is_ok());
     // Copies of the photos with evened out brightness, as large as the recording itself, and the repaired views.
     for dir in ["dataset/images", "dataset/masks", "beside"] {
         let _ = std::fs::remove_dir_all(job.work_dir.join(dir));
@@ -226,8 +229,102 @@ pub fn save_holo(output: &Path, splats: &[Splat], opt: &WriteOptions) -> Result<
     Ok(manifest)
 }
 
+/// The scan is safe already, so nothing that goes wrong here costs more than the levels.
+fn add_levels(scan: &Path, manifest: Manifest, note: &dyn Fn(&str), watch: raw::Watch) -> Manifest {
+    match optimize(scan, None, false, watch) {
+        Ok(new) => new.unwrap_or(manifest),
+        Err(e) => {
+            note(&format!("The scan has no levels with fewer splats for the headset: {e:#}"));
+            manifest
+        }
+    }
+}
+
+/// Improves a finished scan without computing it again: one with more splats than a headset draws gets levels with fewer.
+/// `recording` is the folder it was made from, if that is still there. None if there was nothing to do. `force` makes the
+/// levels again, and also for small scans.
+pub fn optimize(scan: &Path, recording: Option<&Path>, force: bool, watch: raw::Watch) -> Result<Option<Manifest>> {
+    let open = || File::open(scan).map(BufReader::new).with_context(|| format!("cannot open {}", scan.display()));
+    let state = || std::fs::metadata(scan).and_then(|m| Ok((m.modified()?, m.len())));
+    let before = state().with_context(|| format!("cannot open {}", scan.display()))?;
+    let old = read_manifest(open()?)?;
+    let mut new = old.clone();
+    let _ = recording; // here is the place to correct `new`, also if the levels are there already
+
+    let mut files = vec![];
+    let missing = old.splat_count > HEADSET_SPLATS as u64 && old.chunks.iter().all(|c| c.levels.is_empty());
+    if force || missing {
+        let (_, splats) = read_splats(open()?)?;
+        files = lod::add(&mut new.chunks, &splats, watch)?;
+    }
+    if new == old && files.is_empty() {
+        return Ok(None);
+    }
+    let part = scan.with_extension("optimized.part");
+    let write = || -> Result<()> {
+        let out = BufWriter::new(File::create(&part)?);
+        rewrite(open()?, out, &new, |name| files.is_empty() || !name.starts_with("levels/"), &files)?;
+        anyhow::ensure!(state()? == before, "it was computed again in the meantime");
+        std::fs::rename(&part, scan).with_context(|| format!("cannot replace {}", scan.display()))
+    };
+    write().inspect_err(|_| drop(std::fs::remove_file(&part)))?;
+    Ok(Some(new))
+}
+
+/// How it went with several scans.
+#[derive(Debug, Default)]
+pub struct Optimized {
+    pub changed: usize,
+    /// Nothing to do for these.
+    pub fine: usize,
+    /// What is wrong with the others.
+    pub broken: Vec<String>,
+}
+
+impl std::fmt::Display for Optimized {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let scans = |n: usize| format!("{n} scan{}", if n == 1 { "" } else { "s" });
+        write!(f, "{} optimized", scans(self.changed))?;
+        if self.fine > 0 {
+            write!(f, ", nothing to do for {}", scans(self.fine))?;
+        }
+        if !self.broken.is_empty() {
+            write!(f, ", {} left as they were ({})", self.broken.len(), self.broken.join("; "))?;
+        }
+        Ok(())
+    }
+}
+
+/// `optimize` for these files, or for all finished scans of the data folder if there are none.
+pub fn optimize_all(data: &Path, files: &[PathBuf], force: bool, watch: raw::Watch) -> Result<Optimized> {
+    let files = match files {
+        [] => server::scans(data)?.iter().map(|s| server::scan_folder(data).join(format!("{}.holo", s.id))).collect(),
+        _ => files.to_vec(),
+    };
+    let bytes = |f: &PathBuf| std::fs::metadata(f).map_or(0, |m| m.len()) as f32;
+    let all = files.iter().map(bytes).sum::<f32>().max(1.0);
+    let (mut done, mut result) = (0.0, Optimized::default());
+    for f in &files {
+        anyhow::ensure!(watch(done / all), "cancelled");
+        let id = f.file_stem().unwrap_or_default().to_string_lossy();
+        let recording = server::recording_folder(data).join(&*id);
+        let recording = (server::is_id(&id) && recording.is_dir()).then_some(recording);
+        let size = bytes(f);
+        match optimize(f, recording.as_deref(), force, &|p| watch((done + p * size) / all)) {
+            Ok(Some(_)) => result.changed += 1,
+            Ok(None) => result.fine += 1,
+            Err(e) => {
+                anyhow::ensure!(watch((done + size) / all), "cancelled");
+                result.broken.push(format!("{id}: {e:#}"));
+            }
+        }
+        done += size;
+    }
+    Ok(result)
+}
+
 /// Packs a splat PLY from any other program.
-pub fn import_ply(input: &Path, output: &Path, title: &str) -> Result<Manifest> {
+pub fn import_ply(input: &Path, output: &Path, title: &str, note: &dyn Fn(&str)) -> Result<Manifest> {
     let splats = ply::read(BufReader::new(File::open(input)?))?;
     anyhow::ensure!(!splats.is_empty(), "{} contains no usable splats", input.display());
     let spawn: Spawn = holo_format::container::default_spawn(&splats);
@@ -238,7 +335,8 @@ pub fn import_ply(input: &Path, output: &Path, title: &str) -> Result<Manifest> 
         spawn,
         ..Default::default()
     };
-    save_holo(output, &splats, &opt)
+    let manifest = save_holo(output, &splats, &opt)?;
+    Ok(add_levels(output, manifest, note, &|_| true))
 }
 
 /// Command that shows a scan, or all finished ones to choose from, in the Godot viewer.

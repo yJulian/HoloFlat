@@ -103,6 +103,16 @@ enum Cmd {
         #[arg(long, default_value = "Import")]
         title: String,
     },
+    /// Add levels with fewer splats to finished scans that are too large for a headset. Nothing is computed again
+    Optimize {
+        /// .holo files. Without any, all finished scans of the data folder
+        scans: Vec<PathBuf>,
+        /// Make the levels again if there are some already, and also for small scans
+        #[arg(long)]
+        force: bool,
+        #[arg(long, env = "HOLOFLAT_DATA", default_value = "data")]
+        data: PathBuf,
+    },
     /// Pack recordings of this PC into one .holoraw file, to compute them on another one
     ExportRaw {
         output: PathBuf,
@@ -178,8 +188,17 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Import { ply, output, title } => {
-            let m = holo_pc::import_ply(&ply, &output, &title)?;
+            let m = holo_pc::import_ply(&ply, &output, &title, &*console::notes())?;
             println!("{}: {} splats", output.display(), m.splat_count);
+            Ok(())
+        }
+        Cmd::Optimize { scans, force, data } => {
+            let (show, cancel) = (console::progress(), console::cancel_when_stopped()?);
+            let watch = raw::until(&cancel, |p| show(p, "Optimizing"));
+            let result = holo_pc::optimize_all(&data, &scans, force, &watch)?;
+            eprintln!();
+            println!("{result}");
+            anyhow::ensure!(result.broken.is_empty(), "not everything could be optimized");
             Ok(())
         }
         Cmd::ExportRaw { output, ids, data } => {
@@ -203,7 +222,12 @@ fn main() -> Result<()> {
         }
         Cmd::Info { file } => {
             let (m, _) = holo_format::read_splats(BufReader::new(File::open(&file)?))?;
-            println!("Title: {}\nKind: {:?}\nComputed with: {}\nSplats: {}\nChunks: {}\nWalkable cells: {}\nBounds (m): {:?} to {:?}\nChecksums: OK",
+            let lite = m.lite.as_ref().map(|l| format!("\nVersion for headsets: {}", l.splat_count)).unwrap_or_default();
+            let levels: Vec<String> = (0..m.chunks.first().map_or(0, |c| c.levels.len()))
+                .map(|n| m.chunks.iter().map(|c| c.levels[n].count as u64).sum::<u64>().to_string())
+                .collect();
+            let levels = if levels.is_empty() { String::new() } else { format!("\nLevels: {}", levels.join(", ")) };
+            println!("Title: {}\nKind: {:?}\nComputed with: {}\nSplats: {}{lite}{levels}\nChunks: {}\nWalkable cells: {}\nBounds (m): {:?} to {:?}\nChecksums: OK",
                 m.title, m.kind, m.generator, m.splat_count, m.chunks.len(), m.walkable.len(), m.min, m.max);
             Ok(())
         }

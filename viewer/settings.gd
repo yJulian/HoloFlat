@@ -32,6 +32,7 @@ const DEFAULTS := {
 	"recent": [],
 	"headset_splats": -1, # only on the headset, like the next one. -1: as many as it draws smoothly, 0: all
 	"follow_floor": true, # the height follows the floor of the scan while walking
+	"automatic": {}, # what Automatic found out on this headset, for each kind of scan
 }
 const RANGES := { # least, most, step
 	"fov": [40.0, 100.0, 1.0],
@@ -47,11 +48,11 @@ const CHOICES := {
 	"headset_splats": [-1, 200_000, 300_000, 500_000, 1_000_000, 0],
 	"max_fps": [30, 40, 50, 60, 75, 90, 100, 120, 144, 165, 180, 240, 0],
 }
-const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent", "headset_splats", "follow_floor"]
+const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent", "headset_splats", "follow_floor", "automatic"]
 
 var _values := DEFAULTS.duplicate(true)
 var _file := ""
-var _unsaved := false
+var _unsaved: Array[String] = []
 
 
 ## Without a file nothing is kept, for tests.
@@ -78,7 +79,8 @@ func put(name_: String, value: Variant) -> void:
 	if value == _values[name_]:
 		return
 	_values[name_] = value
-	_unsaved = true
+	if not _unsaved.has(name_):
+		_unsaved.push_back(name_)
 	changed.emit(name_)
 
 
@@ -88,15 +90,16 @@ func reset() -> void:
 			put(name_, DEFAULTS[name_])
 
 
-## Does nothing if nothing has changed.
+## Does nothing if nothing has changed. Everything else in the file stays, another process may have written it.
 func save() -> void:
-	if not _unsaved or _file == "":
+	if _unsaved.is_empty() or _file == "":
 		return
-	_unsaved = false
 	var c := ConfigFile.new()
-	for name_: String in _values:
-		if _values[name_] != DEFAULTS[name_]: # so that better defaults of a later version count
-			c.set_value("viewer", name_, _values[name_])
+	c.load(_file)
+	for name_ in _unsaved:
+		# Without what is as at first, so that better defaults of a later version count.
+		c.set_value("viewer", name_, null if _values[name_] == DEFAULTS[name_] else _values[name_])
+	_unsaved.clear()
 	c.save(_file)
 
 

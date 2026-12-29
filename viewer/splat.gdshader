@@ -11,6 +11,10 @@ uniform highp sampler2D color_tex : filter_nearest;
 uniform float gain = 1.0;      // brightness
 uniform float ceiling = 1e9;   // splats above this height are left out, to look into a room from outside
 
+// Half the edge of a quad in standard deviations, the root of 5. What is cut off there is at most 8% of a splat, and it is 36%
+// less to fill than with 2.8. Not cut round: the corners hold a part of what is missing, a circle is 4 dB further off.
+const float REACH = 2.236;
+
 varying vec2 corner;
 varying flat vec4 tint;
 
@@ -53,7 +57,7 @@ void vertex() {
 		vec2 dir = abs(b) < 1e-5 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(vec2(b, mid + r - a));
 		vec2 major = dir * min(sqrt(mid + r), 512.0);
 		vec2 minor = vec2(-dir.y, dir.x) * min(sqrt(max(mid - r, 0.1)), 512.0);
-		corner = VERTEX.xy * 2.8;
+		corner = VERTEX.xy * REACH;
 		vec2 px = major * corner.x + minor * corner.y;
 		POSITION = vec4(clip.xy + px / VIEWPORT_SIZE * 2.0 * clip.w, clip.zw);
 		tint = vec4(texelFetch(color_tex, at, 0).rgb * gain, center.w);

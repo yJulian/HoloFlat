@@ -3,7 +3,7 @@ extends Node
 ## The viewer as a program on the PC. Joins the settings, the pages (desktop_ui.gd) and the movement
 ## (desktop_controls.gd), and takes care of the window. Scans are loaded by main.gd.
 
-signal open_wanted(path: String, stay: bool) # `stay`: it is open already and only has to be loaded again
+signal open_wanted(path: String, stay: bool) # `stay`: it is open already and only gets another number of splats
 
 const NORMAL_SIZE := Vector2(1280, 720)
 const SMALLEST := Vector2(760, 520)
@@ -87,10 +87,9 @@ func setup(camera: Camera3D, teleport: Teleport, scans: String, settings_file: S
 	show_start()
 
 
-## How many splats to load.
+## How many splats to load, 0 for all.
 func budget() -> int:
-	var n: int = settings.of("splats")
-	return n if n > 0 else 1 << 24 # more do not fit into the order of SplatCloud
+	return settings.of("splats")
 
 
 # --- what main.gd tells
@@ -126,15 +125,14 @@ func show_scan(path: String, file: HoloFile, cloud: SplatCloud, stay: bool) -> v
 		splats = "%s of %s splats" % [DesktopUi.thousands(shown), DesktopUi.thousands(all)]
 	ui.show_scan(title, splats if title != file.manifest.title else "%s, %s" % [Library.day(file.manifest.created_unix), splats])
 	get_window().title = "%s - HoloFlat" % title
-	_measure(false)
 	controls.begin(file, stay)
 	_share = 1.0
 	_apply("brightness")
-	if not stay:
-		ui.close_message()
-	_enter_scan()
-	if stay:
+	ui.close_message()
+	if stay: # the person may be anywhere in the program
 		return
+	_measure(false)
+	_enter_scan()
 	_remember(path)
 	if controls.mode == DesktopControls.OVERVIEW and not _greeted:
 		ui.tell("Drag to turn the scan, click on something to go there", 7.0)
@@ -560,7 +558,8 @@ func _reload() -> void:
 		return
 	if _loading:
 		_reload_in = 0.2
-	elif budget() < _file.positions.size() or _file.positions.size() < int(_file.manifest.splat_count):
+	elif HoloFile.choose(_file.manifest, budget()) != _file.version:
+		ui.tell("Loading the splats", 30.0)
 		open_wanted.emit(_path, true)
 
 

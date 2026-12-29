@@ -9,7 +9,6 @@ extends Node3D
 ## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
 ## Everything that only the PC has is in desktop.gd.
 
-const BUDGET_HEADSET := 200_000 # what a Quest 3 draws smoothly
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
@@ -37,6 +36,7 @@ var shot_path := ""
 var shot_look := Vector2.ZERO
 var desktop: Desktop # only on the PC
 var choices: Settings # only on the headset
+var detail: Detail # only in the room
 var link := PcLink.new()
 var recorder := Recorder.new()
 var live := LiveUpload.new()
@@ -50,6 +50,10 @@ var _path := "" # of that scan
 var _meeting_page := -1 # the menu that shows who is there
 var _door_page := -1 # the one that asks whether somebody may come in
 var _loading: Thread
+var _exchanging: Thread # loads other splats for the scan that is open
+var _reading: HoloFile # by one of the two
+var _changing := false # until these can be seen
+var _detail_page := -1 # the page where one chooses how many
 var _boundary: Object
 var _boundary_retry := 0.0
 var _scan_origin := Transform3D.IDENTITY
@@ -124,6 +128,9 @@ func _ready() -> void:
 		if quest.has_java_method("canShowStereo") and quest.canShowStereo():
 			ui.window_stereo = quest
 	if in_vr:
+		detail = Detail.new(choices)
+		add_child(detail)
+		detail.changed.connect(change_detail)
 		hud = Hud.new()
 		add_child(hud)
 		hands = Hands.new(headset)
@@ -175,7 +182,11 @@ func _ready() -> void:
 		recorder.process_mode = Node.PROCESS_MODE_DISABLED # only for the headset, and it would have every frame drawn again
 		desktop = Desktop.new()
 		add_child(desktop)
-		desktop.open_wanted.connect(open)
+		desktop.open_wanted.connect(func(path: String, stay: bool) -> void:
+			if stay:
+				change_detail()
+			else:
+				open(path))
 		desktop.setup(camera, teleport, scans, "" if shot_path != "" else settings)
 	if server != "" and meet != "" and ui == null:
 		_join_from_desktop(server.trim_suffix("/"), meet)
@@ -276,6 +287,7 @@ func show_section(name_: String) -> void:
 		"recordings": recordings_page()
 		"meet": meet_page()
 		"pc": pc_page()
+		"settings": settings_page()
 
 
 func show_message(text: String) -> void:
@@ -289,34 +301,40 @@ func show_message(text: String) -> void:
 		print(text)
 
 
-## `stay`: this scan is open already and only loaded again, so the camera stays where it is.
-func open(path: String, stay := false) -> void:
+func open(path: String) -> void:
 	if _loading or await switch_to(true, { "do": "open", "path": path }):
 		return
 	leave_meeting()
 	show_message("Loading the scan …")
+	var start := Time.get_ticks_msec()
 	var file := HoloFile.new()
+	var splats := SplatCloud.new()
+	_reading = file
 	_loading = Thread.new()
-	_loading.start(file.read.bind(path, desktop.budget() if desktop else BUDGET_HEADSET))
+	_loading.start(_read.bind(file, splats, path, desktop.budget() if desktop else detail.begin(HoloFile.about(path))))
 	while _loading.is_alive():
 		if desktop:
 			desktop.show_loading("Loading the scan", file.progress)
 		await get_tree().process_frame
 	_loading.wait_to_finish()
 	_loading = null
+	_reading = null # it is large
 	if file.error != "":
+		splats.free()
+		if cloud and detail:
+			detail.begin(cloud.manifest) # it is still there
 		fail(file.error)
 		return
 	if cloud:
 		cloud.queue_free()
 	_path = path
-	cloud = SplatCloud.new()
+	cloud = splats
 	add_child(cloud)
 	cloud.setup(file)
 	teleport.setup(file.manifest)
 	(arc.mesh as ImmediateMesh).clear_surfaces()
 	if desktop:
-		desktop.show_scan(path, file, cloud, stay)
+		desktop.show_scan(path, file, cloud, false)
 	else:
 		var s: Dictionary = file.manifest.spawn
 		origin.rotation.y = 0.0 if file.manifest.kind == "object" else float(s.yaw)
@@ -325,9 +343,86 @@ func open(path: String, stay := false) -> void:
 			# Start in front of an object instead of inside it.
 			stand_at(origin.position + Vector3(0, 0, file.manifest.max[2] - s.position[2] + 1.0))
 		resume_scan()
-	print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
+	if desktop:
+		print("%d of %d splats loaded" % [file.positions.size(), file.manifest.splat_count])
+	else:
+		detail.tell(file, (Time.get_ticks_msec() - start) / 1000.0)
 	if shot_path != "":
 		take_shot()
+
+
+## On a thread.
+static func _read(file: HoloFile, splats: SplatCloud, path: String, budget: int) -> void:
+	file.read(path, budget)
+	if file.error == "":
+		splats.prepare(file)
+
+
+## After another number of splats was chosen for the scan that is open. The old ones stay until the new ones are loaded and
+## sorted, and nothing else changes: not the place, the view, the menu or the meeting.
+func change_detail() -> void:
+	if _changing: # it looks again when it is done
+		return
+	_changing = true
+	while cloud and not _loading and HoloFile.choose(cloud.manifest, _budget()) != cloud.version:
+		_show_detail()
+		if not await _exchange():
+			break
+	_changing = false
+	_show_detail()
+
+
+func _budget() -> int:
+	return desktop.budget() if desktop else detail.budget()
+
+
+## False if the file cannot be read any more.
+func _exchange() -> bool:
+	var start := Time.get_ticks_msec()
+	var old := cloud
+	var next := SplatCloud.new()
+	var file := HoloFile.new()
+	_reading = file
+	_exchanging = Thread.new()
+	_exchanging.start(_read.bind(file, next, _path, _budget()))
+	while _exchanging.is_alive():
+		file.stopped = _loading != null or cloud != old # another scan was opened
+		await get_tree().process_frame
+	_exchanging.wait_to_finish()
+	_exchanging = null
+	if _reading == file:
+		_reading = null
+	if file.error != "":
+		next.free()
+		if not file.stopped:
+			fail(file.error)
+		return file.stopped
+	next.visible = false
+	add_child(next)
+	next.setup(file)
+	while not next.has_order:
+		next.update_order(camera.global_position)
+		await get_tree().process_frame
+	if _loading or cloud != old:
+		next.queue_free()
+		return true
+	cloud = next
+	cloud.visible = not passthrough
+	old.queue_free()
+	if desktop:
+		desktop.show_scan(_path, file, cloud, true)
+	else:
+		detail.tell(file, (Time.get_ticks_msec() - start) / 1000.0)
+	return true
+
+
+## A thread must not outlive what it works on.
+func _exit_tree() -> void:
+	if _reading:
+		_reading.stopped = true
+	for t: Thread in [_loading, _exchanging]:
+		if t:
+			t.wait_to_finish()
 
 
 func fail(text: String) -> void:
@@ -400,6 +495,47 @@ func scan_menu() -> void:
 		["Close", switch_to.bind(false)]], resume_scan, "cube")
 	ui.select("")
 	ui.open(camera.global_transform)
+
+
+# --- settings
+
+
+func settings_page() -> void:
+	_detail_page = _show_settings()
+
+
+## The same from the menu of the scan.
+func detail_page() -> void:
+	set_passthrough(true)
+	_detail_page = _show_settings(scan_menu)
+	ui.select("")
+	ui.open(camera.global_transform)
+
+
+func _show_settings(back := Callable()) -> int:
+	return ui.show_settings(choices.of("headset_splats"), choices.of("follow_floor"), _about_detail(), _choose_splats,
+			func(on: bool) -> void: choices.put("follow_floor", on), back)
+
+
+## Automatic starts afresh each time it is chosen. Perhaps something else slowed the headset down the last time.
+func _choose_splats(n: int) -> void:
+	if n < 0:
+		choices.put("automatic", {})
+	choices.put("headset_splats", n)
+
+
+func _about_detail() -> String:
+	if cloud == null:
+		return ""
+	if _changing:
+		return "The scan gets other splats, one moment"
+	return "%s of the %s splats of this scan are shown" % [QuestUi.with_commas(roundi(cloud.version.count * cloud.version.share)),
+			QuestUi.with_commas(int(cloud.manifest.splat_count))]
+
+
+func _show_detail() -> void:
+	if ui and ui.is_open() and ui.page == _detail_page:
+		ui.tell_detail(_about_detail())
 
 
 # --- meetings
@@ -1112,6 +1248,7 @@ func _process(delta: float) -> void:
 	if in_vr:
 		_hide_boundary(delta)
 		_vr_controls(delta)
+		detail.update(cloud if not (passthrough or ui.is_open() or _loading or _changing) else null)
 		if recorder.running and not ui.is_open():
 			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:

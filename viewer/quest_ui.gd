@@ -16,8 +16,9 @@ const FOLLOW_ANGLE := deg_to_rad(32.0)
 const FOLLOW_DISTANCE := 0.45
 const FOLLOW_SPEED := 4.0
 
-const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "meet": "Meet", "pc": "Computer" }
-const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "meet": "people", "pc": "pc" }
+const SECTIONS := { "home": "Home", "scans": "Scans", "recordings": "Recordings", "meet": "Meet", "pc": "Computer",
+		"settings": "Settings" }
+const SECTION_ICONS := { "home": "home", "scans": "cube", "recordings": "film", "meet": "people", "pc": "pc", "settings": "settings" }
 const COLUMNS := 3
 const PULL := 28.0 # pixels until a pinch pulls the page instead of clicking
 
@@ -50,6 +51,7 @@ var _body := MarginContainer.new()
 var _bar: ProgressBar
 var _bar_text: Label
 var _bar_number: Label
+var _detail_text: Label
 var _back_action := Callable()
 var _stereo: StereoPhoto # only in the room
 var window_stereo: Object # does the same in the 2D window, see StereoWindow.kt; null if the headset cannot
@@ -220,6 +222,7 @@ func _start(title: String, content: Control, back := Callable()) -> int:
 	_bar = null
 	_bar_text = null
 	_bar_number = null
+	_detail_text = null
 	for c in _body.get_children():
 		_body.remove_child(c)
 		c.queue_free()
@@ -633,6 +636,71 @@ func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: C
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	select("meet")
 	return _start(SECTIONS.meet, column)
+
+
+## `splats` is one of Settings.CHOICES.headset_splats and `follows` whether the height follows the floor. `choose` and
+## `follow` get what the person picks instead. `about` tells what is shown right now, see tell_detail().
+func show_settings(splats: int, follows: bool, about: String, choose: Callable, follow: Callable, back := Callable()) -> int:
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
+	var spots := {} # number -> Button
+	var mark := func(chosen: int) -> void:
+		for n: int in spots:
+			var on := n == chosen
+			_style(spots[n], Color(ACCENT, 0.13) if on else SURFACE, Color(ACCENT, 0.2) if on else SURFACE_HOVER, 40,
+					ACCENT if on else LINE, ACCENT if on else LINE_HOVER)
+			_text_colors(spots[n], ACCENT if on else TEXT)
+	for n: int in Settings.CHOICES.headset_splats:
+		var b := button({ -1: "Automatic", 0: "Everything", 1_000_000: "1 million" }.get(n, with_commas(n)), func() -> void:
+			mark.call(n)
+			choose.call(n))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		spots[n] = b
+		grid.add_child(b)
+	mark.call(splats)
+	var text := label("", 21, ACCENT)
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
+	card.add_child(_column(18, [_line("Splats in a scan", 25, TEXT, 600), label("More of them look finer, but the picture may judder. "
+			+ "Automatic finds out how many this headset draws smoothly.", 21, MUTED), grid, text]))
+
+	var on := [follows] # an array, because lambdas copy plain values
+	var switch := Control.new()
+	switch.custom_minimum_size = Vector2(84, 48)
+	switch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	switch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	switch.draw.connect(func() -> void:
+		switch.draw_style_box(box(ACCENT if on[0] else Color(TEXT, 0.18), 24), Rect2(Vector2.ZERO, switch.size))
+		switch.draw_circle(Vector2(60 if on[0] else 24, 24), 18.0, INK if on[0] else TEXT, true, -1.0, true))
+	var words := _column(8, [_line("Follow the floor", 25, TEXT, 600),
+			label("Your height follows the floor of the scan while you walk, for example on stairs.", 21, MUTED)])
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var walking := _card(_row(24, [words, switch]), func() -> void:
+		on[0] = not on[0]
+		switch.queue_redraw()
+		follow.call(on[0]), 26)
+	var column := _column(20, [card, walking])
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	select("settings")
+	_start(SECTIONS.settings, column, back)
+	_detail_text = text
+	tell_detail(about)
+	return page
+
+
+func tell_detail(about: String) -> void:
+	if _detail_text:
+		_detail_text.text = about
+		_detail_text.visible = about != ""
+
+
+static func with_commas(n: int) -> String:
+	var s := str(n)
+	for at in range(s.length() - 3, 0, -3):
+		s = s.insert(at, ",")
+	return s
 
 
 class EggPicture:

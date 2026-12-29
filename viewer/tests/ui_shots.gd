@@ -50,6 +50,9 @@ func pages(kind: String) -> void:
 				[["Back to the scan", no], ["Other scans", no], ["Close", no]], no, "cube")
 		ui.select("")
 		await shot(kind + "scan")
+		ui.show_settings(500_000, false, "491,440 of the 982,830 splats of this scan are shown", func(_n: int) -> void: pass, func(_on: bool) -> void: pass, no)
+		ui.select("")
+		await shot(kind + "detail")
 		ui.show_message("Recording finished", "84 photos, 78% of what was seen is finished", [["Compute on the PC", no], ["Record again", no], ["Later", no]], no, "", photo)
 		await shot(kind + "recorded") # in 3D, if there is a photo of each camera
 		ui.select("home")
@@ -74,6 +77,8 @@ func pages(kind: String) -> void:
 		ui.show_progress("Compute scan", "", [["Continue in background", no]])
 		ui.set_progress("The PC is computing", 0.42)
 		await shot(kind + "progress")
+		ui.show_settings(-1, true, "", func(_n: int) -> void: pass, func(_on: bool) -> void: pass)
+		await shot(kind + "settings")
 	var got := [""]
 	ui.show_keypad("IP address of the PC", "It is shown in the HoloFlat window on the PC.", "192.168.1.", 15, true, "Connect",
 			func(t: String) -> bool: return t.count(".") == 3 and t.is_valid_ip_address(),

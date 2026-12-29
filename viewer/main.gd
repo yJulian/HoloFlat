@@ -1125,7 +1125,7 @@ func _process(delta: float) -> void:
 	if in_vr:
 		_hide_boundary(delta)
 		_vr_controls(delta)
-		_follow_floor()
+		_follow_floor(delta)
 		if recorder.running and not ui.is_open():
 			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:
@@ -1222,7 +1222,7 @@ func _vr_controls(delta: float) -> void:
 
 
 ## While the head walks sideways, the floor of the scan pulls the play space up or down, as far as the way goes.
-func _follow_floor() -> void:
+func _follow_floor(delta: float) -> void:
 	var now := Vector2(camera.position.x, camera.position.z)
 	var walked := now.distance_to(_head)
 	_head = now
@@ -1231,7 +1231,7 @@ func _follow_floor() -> void:
 		return # more than half a metre in one frame is the tracking, not a step
 	var below := teleport.follow(camera.global_position, origin.global_position.y)
 	if not is_nan(below):
-		origin.global_position.y += Teleport.lift(below - origin.global_position.y, walked)
+		origin.global_position.y += Teleport.lift(below - origin.global_position.y, walked, delta)
 
 
 func draw_arc_line(t: Dictionary) -> void:

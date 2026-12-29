@@ -8,6 +8,7 @@ const RISER := 0.45 # an arc that runs into something this high lands on it; a f
 const SAMPLE := 0.1 # metres between two places the arc looks at
 const DEAD := 0.05 # a floor this close to the feet is the same one
 const SLOPE := 0.8 # metres up or down for a metre walked, at most; a stair is about 0.65
+const STILL := 0.15 # metres per second; a head is never quite still, also when nobody walks
 
 var _cell := 0.25
 var _floors := {} # Vector2i -> PackedFloat32Array of the heights of the cells there
@@ -181,10 +182,10 @@ func follow(head: Vector3, floor_: float) -> float:
 	return sum / weight if weight > 0.05 else NAN
 
 
-## How far the floor under the feet moves when somebody walked `walked` metres sideways and the floor of the scan is
-## `gap` higher (or lower). Differences of a few centimetres are left alone, so that sitting down moves nothing, and
+## How far the floor under the feet moves when somebody walked `walked` metres sideways in `delta` seconds and the floor
+## of the scan is `gap` higher (or lower). Differences of a few centimetres are left alone, so that sitting down moves nothing, and
 ## the height comes as quickly as the way goes, so that it does not swim.
-static func lift(gap: float, walked: float) -> float:
-	if absf(gap) < DEAD:
+static func lift(gap: float, walked: float, delta: float) -> float:
+	if absf(gap) < DEAD or walked < STILL * delta:
 		return 0.0
 	return clampf(gap, -walked * SLOPE, walked * SLOPE)

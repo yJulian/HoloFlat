@@ -7,6 +7,7 @@ const SNAP := 0.4 # metres beside a free cell that still count as standing on it
 const RISER := 0.45 # an arc that runs into something this high lands on it; a floor this much higher is not the same one
 const SAMPLE := 0.1 # metres between two places the arc looks at
 const DEAD := 0.05 # a floor this close to the feet is the same one
+const CLIMB := 0.6 # the highest step for somebody who walks; the feet may be a little behind, so more than RISER
 const SLOPE := 0.8 # metres up or down for a metre walked, at most; a stair is about 0.65
 const STILL := 0.15 # metres per second; a head is never quite still, also when nobody walks
 
@@ -184,7 +185,7 @@ func follow(head: Vector3, floor_: float) -> float:
 			var w := (1.0 - absf(head.x - at.x) / _cell) * (1.0 - absf(head.z - at.y) / _cell)
 			var best := INF
 			for y in _floors.get(k + Vector2i(x, z), PackedFloat32Array()) as PackedFloat32Array:
-				if absf(y - floor_) < minf(RISER, absf(best - floor_)):
+				if absf(y - floor_) < minf(CLIMB, absf(best - floor_)):
 					best = y
 			if best < INF:
 				sum += best * w

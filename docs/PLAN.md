@@ -414,11 +414,15 @@ Against real photos of the flat: full 28.99, merged half 28.48, half left out 26
 in the room; 95% of the splats of the flat are within 8 m. Half the splats still fill each pixel 54 instead of 59 times, so if
 filling is the limit, only smaller quads, foveation and resolution help.
 
-**On a real scan with stairs** (yard with spiral stairs outside, 1,000,000 splats, 728 chunks, its recording is on another PC):
+**On a real scan with stairs** (yard with spiral stairs outside, 1,000,000 splats, 728 chunks, 1,289 photos, 674 depth maps):
 - The file from before knows only the heights 0 (1,858 cells) and 2.7 m (71 cells, all on the stairs). In the splats the drive
   rises by about 0.3 m
 - From none of the 71 cells an arc came down before, now from all of them
-- Not tried: `holoflat optimize` with the recording, so the heights of real steps are still open
+- `holoflat optimize` with the recording finds the steps, 1.00, 1.21, 1.39, 1.56, 1.75, 1.92, 2.09, 2.28, 2.45 and 2.63 m, the
+  drive at 0.34 m and a deck at 0.87 m. In the splats the deck is 9 cm lower, probably since the scan was computed with corrected
+  positions and the floor afterwards without them. A new computation uses the corrected ones
+- Along the recorded way the height of the feet is 5 cm off in the middle and below 14 cm for 90%, higher up 6 and 16 cm. Before
+  it stayed at 0. For that a step of 0.6 instead of 0.45 m has to be allowed while walking (`CLIMB`)
 - Against all splats, mean of 6 views: 24.3 dB with `lite` (200,000), 31.0 dB with the first level (499,944)
 - `ZIPReader` of Godot goes through the list of entries for each file. With levels the list has 3,305 entries, and 500,000
   splats took 16.7 s to load on this PC. `stored_zip.gd` reads it once: 0.8 s, and 0.3 instead of 3.8 s for `lite`

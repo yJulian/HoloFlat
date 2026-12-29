@@ -246,6 +246,15 @@ func places_to_go() -> void:
 		r = gap.aim(Vector3(0.6 + x * 0.1, 1.3, 0.5), Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(45)))
 		through += int(r.valid and r.hit.y > 1.0)
 	check(through == 0, "places: %d of 20 arcs go through the ceiling" % through)
+	# From the ground onto a bench and from there onto a deck, as in a real yard. The feet are 5 cm behind on the bench.
+	var yard := plan(strip(0, 8, func(_x: int) -> float: return 0.0) + strip(8, 12, func(_x: int) -> float: return 0.44)
+			+ strip(12, 24, func(_x: int) -> float: return 0.87))
+	var feet := 0.0
+	for i in 360:
+		var below := yard.follow(Vector3(0.5 + i / 72.0, feet + 1.6, 0.5), feet)
+		if not is_nan(below):
+			feet += Teleport.lift(below - feet, 1.0 / 72.0, 1.0 / 72.0)
+	check(absf(feet - 0.87) <= Teleport.DEAD, "places: over a bench onto a deck: %.2f" % feet)
 	# Floors as they are measured, a centimetre or two from cell to cell.
 	var uneven := func(x: int) -> float: return 2.5 + [0.0, 0.02, -0.02, 0.01, -0.01, 0.02][x * 7 % 6]
 	var storeys := plan(strip(0, 24, func(_x: int) -> float: return 0.0) + strip(0, 24, uneven))
@@ -294,7 +303,7 @@ func places_to_go() -> void:
 	check(is_equal_approx(t.floor_along(Vector3(2.0, 1.6, 0.5), Vector3(1, -0.3, 0)).y, 0.03), "places: also from a long way off")
 	# Walking
 	check(absf(t.follow(Vector3(9.0, 1.6, 0.5), 0.5) - 0.64) < 0.17, "walking: the floor of a stair, mixed from the cells around")
-	check(is_nan(t.follow(Vector3(9.0, 1.6, 0.5), 0.0)), "walking: not up a whole stair at once")
+	check(is_nan(t.follow(Vector3(8.0, 1.6, 0.5), 0.0)), "walking: not up a whole stair at once")
 	var table := plan(strip(0, 8, func(_x: int) -> float: return 0.0) + strip(8, 12, func(_x: int) -> float: return 0.75))
 	check(is_nan(table.follow(Vector3(2.5, 1.6, 0.5), 0.0)), "walking: not up a table")
 	check(is_equal_approx(table.follow(Vector3(2.5, 1.6, 0.5), 0.75), 0.75), "walking: but along it, when one is on it")

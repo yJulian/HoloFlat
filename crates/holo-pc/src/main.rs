@@ -103,7 +103,8 @@ enum Cmd {
         #[arg(long, default_value = "Import")]
         title: String,
     },
-    /// Add levels with fewer splats to finished scans that are too large for a headset. Nothing is computed again
+    /// Prepare finished scans for the headset: levels with fewer splats for large ones, and the real height of the floor if the
+    /// recording is still there. Nothing is computed again
     Optimize {
         /// .holo files. Without any, all finished scans of the data folder
         scans: Vec<PathBuf>,

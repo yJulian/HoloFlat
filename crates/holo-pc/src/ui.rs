@@ -377,8 +377,8 @@ impl Window {
                     self.open_folder();
                 }
                 ui.add_enabled_ui(transfer.is_none(), |ui| {
-                    let what = "Adds versions with fewer splats to large scans, so that a headset can show them well. Nothing is \
-                                computed again, and the scans themselves stay as they are.";
+                    let what = "Adds versions with fewer splats to large scans, so that a headset can show them well, and corrects the \
+                                height of the floor on stairs. Nothing is computed again.";
                     if !polled.scans.is_empty() && button(ui, "Optimize all").on_hover_text(what).clicked() {
                         self.optimize(&polled.scans);
                     }
@@ -840,7 +840,7 @@ fn quality(ui: &mut Ui, app: &App, more: impl FnOnce(&mut Ui)) {
             if new != effort {
                 app.set_effort(new);
             }
-            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit. The headset shows about 200,000 unless more are chosen there.");
+            hint(ui, "More splats need more steps to grow. Small rooms stay below the limit. The headset shows as many as it draws smoothly, or as many as you choose there.");
             if new.max_splats > 1_000_000 {
                 hint(ui, "To see more than 1,000,000, raise “Detail” in the settings of the viewer.");
             }

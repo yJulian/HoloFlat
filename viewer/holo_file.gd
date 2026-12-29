@@ -6,8 +6,8 @@ const HEADER := 40
 const RECORD := 20
 const MOST := 1 << 24 # splats, more do not fit into the order of SplatCloud
 ## `lite` was trained for its number of splats, the levels are only merged from more. So a level has to have this many times as
-## many to look better. Still being measured.
-const TRAINED := 1.5
+## many to look better. On photos of one room both were the same at 1.1 times as many.
+const TRAINED := 1.25
 
 var manifest: Dictionary
 var version := {} # what of the file is loaded, see choose()

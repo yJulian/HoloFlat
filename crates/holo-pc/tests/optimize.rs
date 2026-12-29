@@ -4,7 +4,7 @@ use glam::{Quat, Vec3};
 use holo_format::{ply, read_splats, write_holo, Manifest, Splat, WriteOptions};
 use holo_pc::backend::{Backend, Job};
 use holo_pc::recording::Recording;
-use holo_pc::{import_ply, optimize, optimize_all};
+use holo_pc::{import_ply, optimize, optimize_all, save_holo};
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::BufWriter;
@@ -223,4 +223,25 @@ fn a_computation_ends_with_levels() {
     // Whoever cancels now would lose a finished scan.
     assert!(go(LARGE, true).chunks.iter().all(|c| c.levels.is_empty()));
     assert!(notes.lock().unwrap()[0].contains("no levels") && notes.lock().unwrap().len() == 1);
+}
+
+/// A scan from before the floor was measured knows only whole storeys.
+#[test]
+fn an_old_scan_gets_its_real_floor() {
+    let t = Temp::new("floor");
+    let (recording, file) = (t.0.join("rec"), t.0.join("a.holo"));
+    holo_pc::demo::write_stairs(&recording).unwrap();
+    let walkable = vec![[0.1, 0.0, 0.1], [0.1, 2.7, 0.1]];
+    let guess = save_holo(&file, &floor(3000), &WriteOptions { walkable, ..Default::default() }).unwrap();
+    assert!(optimize(&file, None, false, &|_| true).unwrap().is_none(), "nothing to go by");
+    assert!(optimize(&file, Some(&t.0), false, &|_| true).unwrap().is_none(), "no recording either");
+    let m = optimize(&file, Some(&recording), false, &|_| true).unwrap().unwrap();
+    assert!(m.walkable.iter().any(|c| c[1] < -0.1) && m.walkable.iter().any(|c| c[1] > 0.1 && c[1] < 2.0));
+    assert_eq!((checked(&file).0, &m.chunks), (m.clone(), &guess.chunks));
+    assert!(optimize(&file, Some(&recording), false, &|_| true).unwrap().is_none(), "only once");
+    // A flat one was right before, and keeps the cells it has.
+    let flat = t.0.join("flat");
+    holo_pc::demo::write(&flat, 12).unwrap();
+    save_holo(&file, &floor(3000), &WriteOptions { walkable: vec![[0.1, 0.0, 0.1]], ..Default::default() }).unwrap();
+    assert!(optimize(&file, Some(&flat), false, &|_| true).unwrap().is_none());
 }

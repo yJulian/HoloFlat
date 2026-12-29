@@ -25,6 +25,7 @@ use backend::{Backend, Job};
 use fixer::Repairer;
 use holo_format::{ply, read_manifest, read_splats, rewrite, write_holo, Manifest, Spawn, Splat, WriteOptions};
 use recording::Recording;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ pub fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// What a Quest 3 draws smoothly, BUDGET_HEADSET in viewer/main.gd. Larger scans get levels with fewer splats.
+/// What every Quest 3 draws smoothly. Larger scans get levels with fewer splats.
 const HEADSET_SPLATS: u32 = 200_000;
 /// Steps for growing from there to the whole scan, as a share of the steps before.
 const GROW_STEPS: f32 = 0.5;
@@ -241,16 +242,30 @@ fn add_levels(scan: &Path, manifest: Manifest, note: &dyn Fn(&str), watch: raw::
     }
 }
 
-/// Improves a finished scan without computing it again: one with more splats than a headset draws gets levels with fewer.
-/// `recording` is the folder it was made from, if that is still there. None if there was nothing to do. `force` makes the
-/// levels again, and also for small scans.
+/// Measures the floor of a scan from before that was possible. Until then it was guessed in whole storeys from the height of
+/// the head. If the heights were right, everything stays, as they come from better positions than those of the recording.
+fn correct_floor(recording: &Path, manifest: &mut Manifest) {
+    let heights = |m: &Manifest| m.walkable.iter().map(|c| (c[1] * 100.0).round() as i32).collect::<BTreeSet<_>>();
+    let before = heights(manifest);
+    let mut new = manifest.clone();
+    // Without a usable recording there is nothing better than the guess.
+    if before.iter().all(|h| h % 270 == 0) && floor::again(recording, &mut new).is_ok() && heights(&new) != before {
+        *manifest = new;
+    }
+}
+
+/// Improves a finished scan without computing it again: one with more splats than a headset draws gets levels with fewer,
+/// and the floor gets its real height. That needs `recording`, the folder it was made from, if that is still there. None if
+/// there was nothing to do. `force` makes the levels again, and also for small scans.
 pub fn optimize(scan: &Path, recording: Option<&Path>, force: bool, watch: raw::Watch) -> Result<Option<Manifest>> {
     let open = || File::open(scan).map(BufReader::new).with_context(|| format!("cannot open {}", scan.display()));
     let state = || std::fs::metadata(scan).and_then(|m| Ok((m.modified()?, m.len())));
     let before = state().with_context(|| format!("cannot open {}", scan.display()))?;
     let old = read_manifest(open()?)?;
     let mut new = old.clone();
-    let _ = recording; // here is the place to correct `new`, also if the levels are there already
+    if let Some(recording) = recording {
+        correct_floor(recording, &mut new);
+    }
 
     let mut files = vec![];
     let missing = old.splat_count > HEADSET_SPLATS as u64 && old.chunks.iter().all(|c| c.levels.is_empty());

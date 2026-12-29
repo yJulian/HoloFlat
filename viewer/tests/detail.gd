@@ -93,8 +93,8 @@ func scan(name_: String, full: int, lite: int, levels: bool) -> String:
 
 func versions() -> void:
 	const RED := { "full": 1, "lite": 2, "level 1": 11, "level 2": 12, "level 3": 13 }
-	var all := scan("all", 1600, 320, true) # levels of 800, 400 and 200
-	var close := scan("close", 1920, 320, true) # 960, 480 and 240: the second is just 1.5 times lite
+	var all := scan("all", 1600, 330, true) # levels of 800, 400 and 200
+	var close := scan("close", 1600, 320, true) # the second level is just 1.25 times lite
 	var lite := scan("lite", 1600, 320, false)
 	var levels := scan("levels", 1600, 0, true)
 	var plain := scan("plain", 1600, 0, false)
@@ -102,9 +102,9 @@ func versions() -> void:
 	for t: Array in [
 			[all, 0, "full", 1600], [all, 1 << 30, "full", 1600], [all, 1600, "full", 1600],
 			[all, 1599, "level 1", 800], [all, 800, "level 1", 800],
-			[all, 799, "lite", 320], [all, 400, "lite", 320], [all, 320, "lite", 320], # 400 merged ones are not better
-			[all, 319, "level 3", 200], [all, 200, "level 3", 200], [all, 100, "level 3", 100],
-			[close, 500, "level 2", 480], [close, 479, "lite", 320],
+			[all, 799, "lite", 330], [all, 400, "lite", 330], [all, 330, "lite", 330], # 400 merged ones are not better
+			[all, 329, "level 3", 200], [all, 200, "level 3", 200], [all, 100, "level 3", 100],
+			[close, 500, "level 2", 400], [close, 399, "lite", 320],
 			[lite, 1599, "lite", 320], [lite, 100, "lite", 100], [lite, 0, "full", 1600],
 			[levels, 799, "level 2", 400], [levels, 320, "level 3", 200], [levels, 20, "level 3", 20],
 			[plain, 5000, "full", 1600], [plain, 800, "full", 800],
@@ -113,7 +113,7 @@ func versions() -> void:
 		var name_: String = t[0].get_file().get_basename()
 		check(f.error == "" and f.version.name == t[2] and f.positions.size() == t[3] and f.color_data[0] == RED[t[2]] and f.color_data[-4] == RED[t[2]],
 				"%s: %d of %d splats for %d, from %s %s" % [name_, f.positions.size(), f.manifest.splat_count, t[1], f.version.name, f.error])
-	check(HoloFile.offers(HoloFile.about(all)) == ([200, 320, 800, 1600] as Array[int]), "all: what makes a difference")
+	check(HoloFile.offers(HoloFile.about(all)) == ([200, 330, 800, 1600] as Array[int]), "all: what makes a difference")
 	check(HoloFile.offers(HoloFile.about(levels)) == ([200, 400, 800, 1600] as Array[int]), "levels: what makes a difference")
 	check(HoloFile.offers(HoloFile.about(plain)) == ([1600] as Array[int]), "plain: there is only one")
 	check(HoloFile.about(FOLDER.path_join("none.holo")).is_empty(), "nothing about a file that is not there")

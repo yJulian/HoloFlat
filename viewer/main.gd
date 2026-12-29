@@ -925,6 +925,9 @@ func set_passthrough(on: bool) -> void:
 	var xr := XRServer.find_interface("OpenXR")
 	if xr and xr.is_initialized():
 		xr.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND if on else XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+		# Coarser towards the edges of the view, where the lenses are not sharp either. Low keeps the text of the menus sharp.
+		# Never 0, because Godot prepares its images for this only if it is on while it makes them.
+		(xr as OpenXRInterface).foveation_level = 1 if on else 3
 	get_viewport().transparent_bg = on
 	if cloud:
 		cloud.visible = not on

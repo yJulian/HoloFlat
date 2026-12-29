@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "holo-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "holo-meet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1500,6 +1500,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "stun",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -1509,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "holo-pc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",

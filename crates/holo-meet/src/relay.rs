@@ -8,9 +8,13 @@ use hmac::{Hmac, Mac};
 use serde::Serialize;
 use std::any::Any;
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use stun::attributes::ATTR_USERNAME;
+use stun::integrity::MessageIntegrity;
+use stun::message::Message;
+use stun::textattrs::Username;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use turn::auth::{generate_auth_key, AuthHandler};
@@ -24,8 +28,12 @@ const PASSWORD_TIME: u64 = 12 * 3600;
 const MOST_DOORS: usize = 5000;
 /// Packets that wait for a headset. What is more gets lost, as anywhere in the internet.
 const WAITING: usize = 512;
-/// In a second, from everybody together. The library remembers each for an hour if the password is missing or wrong.
-const REQUESTS: u32 = 100;
+const REALM: &str = "holoflat";
+/// Requests in a second without the right password: from one house and from everybody together. The library remembers each
+/// for an hour, so they have to be few, and one stranger must not use them up for all. Everybody's first one is like that.
+const STRANGERS: (u32, u32) = (20, 100);
+/// The same with the right password. Strangers cannot get in their way, so a running meeting goes on whatever they send.
+const GUESTS: (u32, u32) = (200, 1000);
 const BINDING: u16 = 0x0001;
 
 #[derive(Serialize)]
@@ -51,10 +59,10 @@ impl Relay {
         let keys = Arc::new(Keys(crate::random()));
         let server = Server::new(ServerConfig {
             conn_configs: vec![ConnConfig {
-                conn: Arc::new(Outside { socket, asked: Mutex::new((Instant::now(), 0)) }),
+                conn: Arc::new(Outside { socket, keys: keys.clone(), asked: Default::default() }),
                 relay_addr_generator: Box::new(Hub::default()),
             }],
-            realm: "holoflat".into(),
+            realm: REALM.into(),
             auth_handler: keys.clone(),
             channel_bind_timeout: Duration::ZERO, // the usual one
             alloc_close_notify: None,
@@ -92,6 +100,16 @@ impl Keys {
         mac.update(username.as_bytes());
         base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
     }
+
+    /// Whether somebody with a password from here made this request. It may be too old, as those who are connected stay so.
+    fn signed(&self, packet: &[u8]) -> bool {
+        let mut m = Message::new();
+        if m.unmarshal_binary(packet).is_err() {
+            return false;
+        }
+        let Ok(name) = Username::get_from_as(&m, ATTR_USERNAME) else { return false };
+        MessageIntegrity(generate_auth_key(&name.text, REALM, &self.password(&name.text))).check(&mut m).is_ok()
+    }
 }
 
 impl AuthHandler for Keys {
@@ -107,8 +125,46 @@ impl AuthHandler for Keys {
 /// The socket that all headsets talk to.
 struct Outside {
     socket: UdpSocket,
-    /// Since when, and how many requests.
-    asked: Mutex<(Instant, u32)>,
+    keys: Arc<Keys>,
+    asked: Mutex<Asked>,
+}
+
+/// The requests of this second.
+#[derive(Default)]
+struct Asked {
+    since: Option<Instant>,
+    strangers: Count,
+    guests: Count,
+}
+
+#[derive(Default)]
+struct Count {
+    all: u32,
+    each: HashMap<IpAddr, u32>,
+}
+
+impl Count {
+    /// Only what gets through counts, so whoever sends too much takes nothing from the others.
+    fn one_more(&mut self, from: IpAddr, (each, all): (u32, u32)) -> bool {
+        if self.all >= all {
+            return false;
+        }
+        let n = self.each.entry(from).or_default();
+        let fine = *n < each;
+        if fine {
+            *n += 1;
+            self.all += 1;
+        }
+        fine
+    }
+}
+
+/// With IPv6 a house has 2^64 addresses.
+fn house(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
+        a => a,
+    }
 }
 
 /// Everything but data and the question for the own address.
@@ -118,13 +174,14 @@ fn is_request(packet: &[u8]) -> bool {
 }
 
 impl Outside {
-    fn may_ask(&self) -> bool {
+    fn may_ask(&self, packet: &[u8], from: SocketAddr) -> bool {
+        let guest = self.keys.signed(packet);
         let mut asked = self.asked.lock().unwrap();
-        if asked.0.elapsed() >= Duration::from_secs(1) {
-            *asked = (Instant::now(), 0);
+        if asked.since.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            *asked = Asked { since: Some(Instant::now()), ..Default::default() };
         }
-        asked.1 += 1;
-        asked.1 <= REQUESTS
+        let (count, most) = if guest { (&mut asked.guests, GUESTS) } else { (&mut asked.strangers, STRANGERS) };
+        count.one_more(house(from.ip()), most)
     }
 }
 
@@ -134,7 +191,7 @@ impl Conn for Outside {
     async fn recv_from(&self, buf: &mut [u8]) -> util::Result<(usize, SocketAddr)> {
         loop {
             match self.socket.recv_from(buf).await {
-                Ok((n, _)) if is_request(&buf[..n]) && !self.may_ask() => {}
+                Ok((n, from)) if is_request(&buf[..n]) && !self.may_ask(&buf[..n], from) => {}
                 Ok(packet) => return Ok(packet),
                 Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
             }
@@ -277,5 +334,23 @@ impl Conn for Door {
 
     fn as_any(&self) -> &(dyn Any + Send + Sync) {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_house_cannot_use_up_what_all_have() {
+        let mut count = Count::default();
+        let at = |i: u32| house(IpAddr::from(Ipv4Addr::from(i)));
+        assert_eq!((0..1000).filter(|_| count.one_more(at(1), (20, 100))).count(), 20);
+        assert!(count.one_more(at(2), (20, 100)));
+        assert_eq!((3..1000).filter(|i| count.one_more(at(*i), (20, 100))).count(), 79);
+        assert!(count.each.len() <= 100, "and nobody fills the memory");
+        let of = |s: &str| house(s.parse().unwrap());
+        assert!(of("2001:db8::1") == of("2001:db8::ffff:1") && of("2001:db8::1") != of("2001:db8:0:1::1"));
+        assert_eq!(of("::ffff:203.0.113.7"), of("203.0.113.7"));
     }
 }

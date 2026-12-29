@@ -12,7 +12,6 @@ extends Node3D
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
-const REAL_STAIRS := 2.1 # metres of head above the real floor; higher up one climbs real stairs, and the scan stays
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PC_CODE := 6 # digits of a meeting over the PC
@@ -1243,13 +1242,14 @@ func to_start() -> void:
 	stand_at(Vector3(s.position[0], s.position[1], s.position[2]))
 	if scan.kind == "object":
 		# Start in front of an object instead of inside it.
-		stand_at(origin.position + Vector3(0, 0, scan.max[2] - s.position[2] + 1.0))
+		stand_at(Vector3(origin.position.x, s.position[1], origin.position.z + scan.max[2] - s.position[2] + 1.0))
 
 
 ## Puts the person's head, not the play space centre, above the target.
 func stand_at(p: Vector3) -> void:
 	var offset := camera.global_position - origin.global_position
-	origin.global_position = Vector3(p.x - offset.x, p.y, p.z - offset.z)
+	teleport.forget(camera.position.y)
+	origin.global_position = Vector3(p.x - offset.x, p.y - teleport.climbed, p.z - offset.z)
 
 
 func turn(angle: float) -> void:
@@ -1366,12 +1366,16 @@ func _follow_floor(delta: float) -> void:
 	var now := Vector2(camera.position.x, camera.position.z)
 	var walked := now.distance_to(_head)
 	_head = now
-	if cloud == null or ui.is_open() or passthrough or walked > 0.5 or camera.position.y > REAL_STAIRS \
-			or not choices.of("follow_floor"):
-		return # more than half a metre in one frame is the tracking, not a step
-	var below := teleport.follow(camera.global_position, origin.global_position.y)
-	if not is_nan(below):
-		origin.global_position.y += Teleport.lift(below - origin.global_position.y, walked, delta)
+	var below := NAN
+	var feet := origin.global_position.y + teleport.climbed
+	# More than half a metre in one frame is the tracking, not a step.
+	if cloud and not ui.is_open() and not passthrough and walked <= 0.5 and choices.of("follow_floor"):
+		below = teleport.follow(camera.global_position, feet)
+	if is_nan(below):
+		teleport.forget(NAN)
+	elif not teleport.is_climbing(below, camera.position.y, walked, delta):
+		feet = origin.global_position.y + teleport.climbed
+		origin.global_position.y += Teleport.lift(below - feet, walked, delta)
 
 
 func draw_arc_line(t: Dictionary) -> void:

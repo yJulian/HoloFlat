@@ -423,6 +423,8 @@ filling is the limit, only smaller quads, foveation and resolution help.
   positions and the floor afterwards without them. A new computation uses the corrected ones
 - Along the recorded way the height of the feet is 5 cm off in the middle and below 14 cm for 90%, higher up 6 and 16 cm. Before
   it stayed at 0. For that a step of 0.6 instead of 0.45 m has to be allowed while walking (`CLIMB`)
+- Somebody who walks the same way in the place itself climbs real stairs, so the scan has to stay. It is 4 cm off in the middle
+  and below 11 cm for 90% of the way (`is_climbing`), and was up to 2.7 m off before
 - Against all splats, mean of 6 views: 24.3 dB with `lite` (200,000), 31.0 dB with the first level (499,944)
 - `ZIPReader` of Godot goes through the list of entries for each file. With levels the list has 3,305 entries, and 500,000
   splats took 16.7 s to load on this PC. `stored_zip.gd` reads it once: 0.8 s, and 0.3 instead of 3.8 s for `lite`

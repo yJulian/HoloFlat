@@ -62,6 +62,9 @@ pub struct Manifest {
     pub walk_cell: f32,
     /// Floor points the viewer may teleport to. Empty means unknown.
     pub walkable: Vec<[f32; 3]>,
+    /// Their heights come from the recording. Older scans only guess them, in whole storeys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floor_measured: bool,
     pub chunks: Vec<ChunkInfo>,
     /// The same scan with fewer splats, for devices that cannot draw all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +86,7 @@ pub struct WriteOptions {
     pub spawn: Spawn,
     pub walk_cell: f32,
     pub walkable: Vec<[f32; 3]>,
+    pub floor_measured: bool,
     pub chunk_size: f32,
     /// Empty if every device can draw the whole scan.
     pub lite: Vec<Splat>,
@@ -98,6 +102,7 @@ impl Default for WriteOptions {
             spawn: Spawn::default(),
             walk_cell: 0.25,
             walkable: Vec::new(),
+            floor_measured: false,
             chunk_size: 2.0,
             lite: Vec::new(),
         }
@@ -154,6 +159,7 @@ pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) 
         spawn: opt.spawn.clone(),
         walk_cell: opt.walk_cell,
         walkable: opt.walkable.clone(),
+        floor_measured: opt.floor_measured,
         chunks,
         lite,
     };

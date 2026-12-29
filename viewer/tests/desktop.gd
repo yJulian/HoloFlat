@@ -210,6 +210,9 @@ func going() -> void:
 			break
 		controls.look(Vector2(30, 0))
 	check(free, "there is a place to go to")
+	var ground: Vector3 = controls._place_for(controls.sight(middle()), INF if not free else 100.0)
+	var wall: Variant = controls._place_for([ground + Vector3(-2.0, 3.5, 0.0), Vector3.RIGHT], 2.6)
+	check(wall != null and wall.distance_to(ground) < 0.3, "a click high up on a wall goes to the floor below it")
 	await wait(0.3) # the ring follows a little later
 	await until(func() -> bool: return controls._marker.visible, 2.0)
 	check(controls._marker.visible, "a ring shows where a click goes")

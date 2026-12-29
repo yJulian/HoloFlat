@@ -10,7 +10,8 @@ opened without HoloFlat.
 
 - `mimetype`: `application/x-holoflat`, always the first entry
 - `manifest.json`: title, kind (`room` or `object`), bounds, starting point, walkable floor cells,
-  list of chunks
+  list of chunks. `floor_measured` is `true` if the heights of these cells come from the recording, and missing if they were guessed in whole
+  storeys
 - `splats/NNNNN.hsp`: one cube with an edge length of 2 m each
 - `lite/NNNNN.hsp`: optional, the same scan with fewer splats for devices that cannot draw all of them.
   `lite` in the manifest holds its `splat_count` and `chunks`

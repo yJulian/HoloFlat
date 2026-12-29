@@ -10,7 +10,15 @@ const DEAD := 0.05 # a floor this close to the feet is the same one
 const CLIMB := 0.6 # the highest step for somebody who walks; the feet may be a little behind, so more than RISER
 const SLOPE := 0.8 # metres up or down for a metre walked, at most; a stair is about 0.65
 const STILL := 0.15 # metres per second; a head is never quite still, also when nobody walks
+const REAL := 0.12 # metres that the head has to go along with the floor of the scan until the stairs are real for certain
+const TOGETHER := 2.0 # seconds in which the two are compared
+const HEAL := 0.2 # metres per second by which a wrong count comes right
+const STANDING := Vector2(0.9, 2.1) # where the head of somebody is who stands on the real floor
 
+var climbed := 0.0 # how far somebody went up on real stairs, so the feet are that much above the play space
+
+var _tall := NAN # head above the feet, from walking on the real floor
+var _steps: Array[Vector3] = [] # time, floor of the scan and head above the play space, of the last seconds
 var _cell := 0.25
 var _floors := {} # Vector2i -> PackedFloat32Array of the heights of the cells there
 var _near := {} # Vector2i -> places (Vector3) that are free within SNAP, the highest first
@@ -25,6 +33,9 @@ func setup(manifest: Dictionary) -> void:
 	_cell = manifest.walk_cell
 	_floors.clear()
 	_near.clear()
+	climbed = 0.0
+	_tall = NAN
+	_steps.clear()
 	var s: Array = manifest.spawn.position
 	_start = Vector3(s[0], s[1], s[2])
 	_lowest = _start.y
@@ -191,6 +202,38 @@ func follow(head: Vector3, floor_: float) -> float:
 				sum += best * w
 				weight += w
 	return sum / weight if weight > 0.05 else NAN
+
+
+## Whether the head goes up or down together with the floor of the scan. Then the stairs are real, as when somebody looks at a
+## scan in the place itself, and moving the scan as well would count each step twice. `head` is above the play space, and
+## `walked` metres were walked in `delta` seconds.
+func is_climbing(floor_: float, head: float, walked: float, delta: float) -> bool:
+	if walked >= STILL * delta:
+		if climbed == 0.0:
+			_tall = head if is_nan(_tall) else lerpf(_tall, head, minf(delta / 5.0, 1.0))
+		else: # the floor plan is not exact, and a head is not always above its feet
+			climbed = move_toward(climbed, head - _tall, HEAL * delta)
+			if absf(climbed) < DEAD and absf(head - _tall) < DEAD:
+				climbed = 0.0
+	var now := Vector3(0.0 if _steps.is_empty() else _steps[-1].x + delta, floor_, head)
+	_steps.push_back(now)
+	while _steps[0].x < now.x - TOGETHER:
+		_steps.pop_front()
+	var by := floor_ - _steps[0].y
+	if absf(by) < DEAD / 2.0 or (head - _steps[0].z) / by < 0.6: # a head goes up and down a little with each step anyway
+		return false
+	if absf(by) >= REAL and not is_nan(_tall):
+		climbed += by
+		_steps = [now]
+	return true
+
+
+## After a jump, or when nobody knows the floor for a while, there is nothing to compare with. Somebody whose head is where it
+## is when standing on the real floor is back on it.
+func forget(head: float) -> void:
+	_steps.clear()
+	if head > STANDING.x and head < STANDING.y:
+		climbed = 0.0
 
 
 ## How far the floor under the feet moves when somebody walked `walked` metres sideways in `delta` seconds and the floor

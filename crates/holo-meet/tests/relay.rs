@@ -89,18 +89,69 @@ async fn only_with_a_password_from_here() {
 
     // Whoever only tries cannot fill the memory, and it goes on afterwards.
     let flood = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut ask = [0; 20];
-    ask[1] = 3;
-    ask[4..8].copy_from_slice(b"\x21\x12\xa4\x42");
-    for i in 0..1000u16 {
-        ask[18..].copy_from_slice(&i.to_be_bytes());
-        flood.send_to(&ask, &server).await.unwrap();
+    for i in 0..1000 {
+        flood.send_to(&ask(i), &server).await.unwrap();
     }
     let (mut answers, mut buf) = (0, [0; 2000]);
     while timeout(LONG_ENOUGH, flood.recv_from(&mut buf)).await.is_ok() {
         answers += 1;
     }
-    assert!((1..=200).contains(&answers), "{answers} answers");
+    assert!((1..=40).contains(&answers), "{answers} answers");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(client(&server, &name, &password).await.allocate().await.is_ok());
+}
+
+/// The first request of a headset that wants an address, without a password.
+fn ask(i: u16) -> [u8; 20] {
+    let mut ask = [0; 20];
+    ask[1] = 3;
+    ask[4..8].copy_from_slice(b"\x21\x12\xa4\x42");
+    ask[18..].copy_from_slice(&i.to_be_bytes());
+    ask
+}
+
+/// Asks all the time, until it is dropped.
+struct Flood(tokio::task::JoinHandle<()>);
+
+impl Flood {
+    async fn from(address: &str, server: &str) -> Flood {
+        let (socket, server) = (UdpSocket::bind(address).await.unwrap(), server.to_owned());
+        let flood = Flood(tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                every.tick().await;
+                for i in 0..200 {
+                    let _ = socket.send_to(&ask(i), &server).await;
+                }
+            }
+        }));
+        tokio::time::sleep(LONG_ENOUGH).await;
+        flood
+    }
+}
+
+impl Drop for Flood {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_cannot_stop_the_others() {
+    let relay = Relay::start("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let (server, name, password) = access(&relay);
+    let (a, b) = (client(&server, &name, &password).await, client(&server, &name, &password).await);
+    let (at_a, at_b) = {
+        let _flood = Flood::from("127.0.0.2:0", &server).await;
+        let both = async { (a.allocate().await.unwrap(), b.allocate().await.unwrap()) };
+        timeout(SOON, both).await.expect("new ones get in while somebody else asks all the time")
+    };
+    // Even from the same house: who is in stays in. Sending to somebody for the first time takes requests as well.
+    let _flood = Flood::from("127.0.0.1:0", &server).await;
+    let (to_a, to_b) = (at_a.local_addr().unwrap(), at_b.local_addr().unwrap());
+    let mut buf = [0; 2000];
+    timeout(SOON, at_a.send_to(b"open", to_b)).await.unwrap().unwrap();
+    timeout(SOON, at_b.send_to(b"hello", to_a)).await.unwrap().unwrap();
+    let (n, _) = timeout(SOON, at_a.recv_from(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf[..n], b"hello");
 }

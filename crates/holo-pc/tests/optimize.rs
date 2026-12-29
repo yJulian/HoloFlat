@@ -241,11 +241,17 @@ fn an_old_scan_gets_its_real_floor() {
     assert!(m.walkable.iter().any(|c| c[1] < -0.1) && m.walkable.iter().any(|c| c[1] > 0.1 && c[1] < 2.0));
     assert_eq!((checked(&file).0, &m.chunks), (m.clone(), &guess.chunks));
     assert!(optimize(&file, Some(&recording), false, &|_| true).unwrap().is_none(), "only once");
-    // A flat one was right before, and keeps the cells it has.
+    // A flat one was right before, and keeps the cells it has. That is only looked at once.
     let flat = t.0.join("flat");
     holo_pc::demo::write(&flat, 12).unwrap();
-    save_holo(&file, &floor(3000), &WriteOptions { walkable: vec![[0.1, 0.0, 0.1]], ..Default::default() }).unwrap();
+    let opt = WriteOptions { walkable: vec![[0.1, 0.0, 0.1]], ..Default::default() };
+    let right = save_holo(&file, &floor(3000), &opt).unwrap();
+    let m = optimize(&file, Some(&flat), false, &|_| true).unwrap().unwrap();
+    assert_eq!(m, Manifest { floor_measured: true, ..right });
     assert!(optimize(&file, Some(&flat), false, &|_| true).unwrap().is_none());
+    // A new scan has a better floor than its recording alone would give, also if everything is at 0.
+    save_holo(&file, &floor(3000), &WriteOptions { floor_measured: true, ..opt }).unwrap();
+    assert!(optimize(&file, Some(&recording), false, &|_| true).unwrap().is_none());
 }
 
 /// The window and the command at the same time. Both write at the same moment, as they wait for each other first.

@@ -210,6 +210,7 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
         created_unix: now_unix(),
         spawn,
         walkable,
+        floor_measured: true,
         walk_cell: 0.25,
         lite,
         ..Default::default()
@@ -249,14 +250,18 @@ fn add_levels(scan: &Path, manifest: Manifest, note: &dyn Fn(&str), watch: raw::
 }
 
 /// Measures the floor of a scan from before that was possible. Until then it was guessed in whole storeys from the height of
-/// the head. If the heights were right, everything stays, as they come from better positions than those of the recording.
+/// the head. If the heights were right, they stay, as they come from better positions than those of the recording. That is
+/// written down, so nobody looks again.
 fn correct_floor(recording: &Path, manifest: &mut Manifest) {
     let heights = |m: &Manifest| m.walkable.iter().map(|c| (c[1] * 100.0).round() as i32).collect::<BTreeSet<_>>();
     let before = heights(manifest);
     let mut new = manifest.clone();
     // Without a usable recording there is nothing better than the guess.
-    if before.iter().all(|h| h % 270 == 0) && floor::again(recording, &mut new).is_ok() && heights(&new) != before {
-        *manifest = new;
+    if !manifest.floor_measured && before.iter().all(|h| h % 270 == 0) && floor::again(recording, &mut new).is_ok() {
+        if heights(&new) != before {
+            *manifest = new;
+        }
+        manifest.floor_measured = true;
     }
 }
 

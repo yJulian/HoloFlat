@@ -19,6 +19,7 @@ hmac = "0.12"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha1 = "0.10"
+stun = "0.17.5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 turn = "0.17.5"
 util = { package = "webrtc-util", version = "0.17.5", default-features = false, features = ["conn"] }

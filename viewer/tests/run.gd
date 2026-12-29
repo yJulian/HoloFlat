@@ -312,6 +312,7 @@ func places_to_go() -> void:
 	check(Teleport.lift(0.4, 0.0, 0.1) == 0.0 and Teleport.lift(0.4, 0.01, 0.1) == 0.0, "walking: neither sitting still nor a swaying head moves anything")
 	check(is_equal_approx(Teleport.lift(0.4, 0.1, 0.1), 0.08) and is_equal_approx(Teleport.lift(-0.4, 0.1, 0.1), -0.08), "walking: as far as the way goes")
 	check(is_equal_approx(Teleport.lift(0.1, 1.0, 0.1), 0.1), "walking: and no further than the floor")
+	real_stairs()
 	# Imported files have no floor plan
 	var none := plan([])
 	r = none.aim(Vector3(1, 1.5, 1), Vector3(0, -0.5, -1))
@@ -319,6 +320,37 @@ func places_to_go() -> void:
 	check(none.nearest(Vector3(3, 1.0, 3), 0.5).is_equal_approx(Vector3(3, 0, 3)) and is_zero_approx(none.level_at(Vector3(3, 1.6, 3))),
 			"no plan: also for a click")
 	check(is_nan(none.follow(Vector3(3, 1.6, 3), 0.0)), "no plan: and the floor stays")
+
+
+## Walks a stair of 16 steps down or up, and back to the middle, on real stairs or on a flat real floor. The eyes have to stay
+## at the height of a person above the floor of the scan.
+func real_stairs() -> void:
+	for down: bool in [true, false]:
+		for real: bool in [true, false]:
+			var sign := -1.0 if down else 1.0
+			var height := func(x: int) -> float: return sign * 0.17 * clampi(x - 8, 0, 16)
+			var t := plan(strip(0, 40, height))
+			var feet := 0.0
+			var worst := 0.0
+			var way := range(72 * 19) + range(72 * 19, 72 * 8, -1)
+			for i: int in way:
+				var x := 0.5 + i / 144.0 # half a metre per second
+				var there: float = lerpf(height.call(floori(x / 0.25 - 0.5)), height.call(floori(x / 0.25 + 0.5)), fposmod(x / 0.25 - 0.5, 1.0))
+				var head := 1.6 + 0.02 * sin(i / 72.0 * TAU * 1.8) + (there if real else 0.0)
+				var below := t.follow(Vector3(x, feet + head, 0.5), feet + t.climbed)
+				if is_nan(below):
+					t.forget(NAN)
+				elif not t.is_climbing(below, head, 1.0 / 144.0, 1.0 / 72.0):
+					feet += Teleport.lift(below - feet - t.climbed, 1.0 / 144.0, 1.0 / 72.0)
+				worst = maxf(worst, absf(feet + head - there - 1.6))
+			check(worst < 0.2, "walking: %s stairs %s and back, the eyes are at most %.2f m off" % ["real" if real else "flat floor,", "down" if down else "up", worst])
+			if not real:
+				t.forget(1.6)
+				check(t.climbed == 0.0, "walking: and a jump forgets what was counted wrongly")
+	var t := plan(strip(0, 40, func(_x: int) -> float: return 0.0))
+	for i in 144:
+		t.is_climbing(0.0, 1.6 - 0.5 * minf(i / 72.0, 1.0), 0.005, 1.0 / 72.0)
+	check(t.climbed == 0.0, "walking: sitting down is not a stair")
 
 
 ## Standing still gives one photo, a full turn on the spot about 24, a walk one per step.

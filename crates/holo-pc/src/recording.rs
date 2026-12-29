@@ -5,9 +5,8 @@ use crate::beside::Beside;
 use crate::draw::on_all_cores;
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
-use holo_format::{Kind, Spawn};
+use holo_format::Kind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -212,36 +211,6 @@ impl Recording {
     /// Image taken closest in time.
     pub fn nearest_image(&self, t_ns: i64) -> &ImageFrame {
         self.images.iter().min_by_key(|f| f.t_ns.abs_diff(t_ns)).unwrap()
-    }
-
-    /// Places the person walked during the scan are free floor, so they are safe to teleport to.
-    pub fn walkable(&self, cell: f32) -> (Vec<[f32; 3]>, Spawn) {
-        const REACH: i32 = 2;
-        // The recording uses floor-level tracking. Whole storeys above it are told apart by
-        // head height; crouching must not move the floor.
-        let storey = |y: f32| ((y - 0.6) / 2.4).floor().max(0.0) * 2.7;
-        let mut cells = BTreeMap::new();
-        for f in &self.images {
-            let p = f.pose.position();
-            let floor = storey(p.y);
-            let (cx, cz) = ((p.x / cell).floor() as i32, (p.z / cell).floor() as i32);
-            for dx in -REACH..=REACH {
-                for dz in -REACH..=REACH {
-                    if dx * dx + dz * dz <= REACH * REACH {
-                        cells.insert((cx + dx, cz + dz, floor as i32), floor);
-                    }
-                }
-            }
-        }
-        let list = cells
-            .into_iter()
-            .map(|((x, z, _), y)| [(x as f32 + 0.5) * cell, y, (z as f32 + 0.5) * cell])
-            .collect();
-        let first = &self.images[0].pose;
-        let look = first.rotation() * Vec3::NEG_Z;
-        let p = first.position();
-        let spawn = Spawn { position: [p.x, storey(p.y), p.z], yaw: (-look.x).atan2(-look.z) };
-        (list, spawn)
     }
 
     /// Puts a photo into the folder of a dataset, evened out if that was worked out.

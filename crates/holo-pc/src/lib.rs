@@ -6,6 +6,7 @@ pub mod demo;
 pub mod depth;
 pub mod draw;
 pub mod fixer;
+pub mod floor;
 pub mod lan;
 pub mod meeting;
 pub mod photos;
@@ -107,7 +108,7 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
     if job.correct {
         prepare::run(&mut rec, job)?;
     }
-    let (walkable, spawn) = rec.walkable(0.25);
+    let (walkable, spawn) = floor::walkable(&rec, 0.25);
     let unseen = rec.hold_out(job.holdout);
     let measure = |rec: &Recording, what: &str, splats: &[Splat]| -> Result<()> {
         if !unseen.is_empty() {

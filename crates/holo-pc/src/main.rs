@@ -127,6 +127,9 @@ enum Cmd {
         /// With textures and the faults of a real recording: drift, noise, changing brightness
         #[arg(long)]
         rough: bool,
+        /// Stairs, a sunken part and a gallery above the way, to try the height of the floor; --frames is ignored
+        #[arg(long, conflicts_with = "rough")]
+        stairs: bool,
     },
     /// List the available backends
     Backends,
@@ -207,8 +210,9 @@ fn main() -> Result<()> {
                 m.title, m.kind, m.generator, m.splat_count, m.chunks.len(), m.walkable.len(), m.min, m.max);
             Ok(())
         }
-        Cmd::Demo { output, frames, rough: false } => holo_pc::demo::write(&output, frames.max(1)),
-        Cmd::Demo { output, frames, rough: true } => holo_pc::demo::write_rough(&output, frames.max(1)),
+        Cmd::Demo { output, stairs: true, .. } => holo_pc::demo::write_stairs(&output).map(|_| ()),
+        Cmd::Demo { output, frames, rough: false, .. } => holo_pc::demo::write(&output, frames.max(1)),
+        Cmd::Demo { output, frames, rough: true, .. } => holo_pc::demo::write_rough(&output, frames.max(1)),
         Cmd::Backends => {
             for b in backend::load(cli.backends.as_deref())? {
                 let state = b.probe().map_or_else(|e| format!("not ready: {e:#}"), |_| "ready".into());

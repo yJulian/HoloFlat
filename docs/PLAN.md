@@ -368,7 +368,7 @@ Steps 5 and 6 wait for the measurements of step 2.
       the next free floor below. `level_below` needs the place as well (`desktop_controls.gd`)
 - [x] `floor.rs`: height from the depth maps below the way, one height for large flat floors, no cells over an abyss. 0.4% of
       the way is off by more than 10 cm on the artificial stairs, and all 14 real flat recordings have one single height. Without
-      any depth maps stairs stay wrong (57%), flat rooms are right
+      depth maps, or with fewer than one for four photos, stairs stay wrong (57%), flat rooms are right
 - [x] Part of `holoflat optimize`: does the same for finished scans whose recording is still there. From the splats alone 38% of
       the cells were off by more than 10 cm, so not without the recording
 - [x] The height follows the floor while walking, only while the head moves sideways, can be switched off. The same on the PC

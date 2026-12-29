@@ -36,6 +36,7 @@ var turned := false
 var shot_path := ""
 var shot_look := Vector2.ZERO
 var desktop: Desktop # only on the PC
+var choices: Settings # only on the headset
 var link := PcLink.new()
 var recorder := Recorder.new()
 var live := LiveUpload.new()
@@ -113,6 +114,8 @@ func _ready() -> void:
 			_boundary.connect("openxr_meta_boundary_visibility_changed", func(on: bool) -> void:
 				print("HoloFlat boundary visible: %s" % on))
 	if in_vr or in_window:
+		choices = Settings.new("user://headset.cfg")
+		choices.changed.connect(func(_name: String) -> void: choices.save())
 		ui = QuestUi.new(in_window)
 		add_child(ui)
 		ui.section_chosen.connect(show_section)
@@ -238,6 +241,7 @@ func _take_task() -> Dictionary:
 
 func carry_on(task: Dictionary) -> void:
 	link.read_settings() # the other side may have paired since
+	choices.read()
 	if task.get("url", "") != "":
 		link.url = task.url
 	match task.get("do", ""):

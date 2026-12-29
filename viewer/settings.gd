@@ -1,6 +1,7 @@
 class_name Settings
 extends RefCounted
-## What can be chosen in the viewer on the PC. Kept in a file, so it is the same the next time.
+## What can be chosen in the viewer on the PC, and the little there is on the headset. Kept in a file, so it is the same
+## the next time.
 
 signal changed(name: String)
 
@@ -29,6 +30,8 @@ const DEFAULTS := {
 	"window": Rect2i(), # not on the page, like the rest
 	"maximized": false,
 	"recent": [],
+	"headset_splats": -1, # only on the headset, like the next one. -1: as many as it draws smoothly, 0: all
+	"follow_floor": true, # the height follows the floor of the scan while walking
 }
 const RANGES := { # least, most, step
 	"fov": [40.0, 100.0, 1.0],
@@ -41,9 +44,10 @@ const RANGES := { # least, most, step
 }
 const CHOICES := {
 	"splats": [200_000, 500_000, 1_000_000, 2_000_000, 0],
+	"headset_splats": [-1, 200_000, 300_000, 500_000, 1_000_000, 0],
 	"max_fps": [30, 40, 50, 60, 75, 90, 100, 120, 144, 165, 180, 240, 0],
 }
-const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent"]
+const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent", "headset_splats", "follow_floor"]
 
 var _values := DEFAULTS.duplicate(true)
 var _file := ""
@@ -53,12 +57,16 @@ var _unsaved := false
 ## Without a file nothing is kept, for tests.
 func _init(file := "") -> void:
 	_file = file
+	read()
+
+
+## Again after a while, because on the headset the window and the room are two processes with the same file.
+func read() -> void:
 	var c := ConfigFile.new()
-	if file == "" or c.load(file) != OK:
+	if _file == "" or c.load(_file) != OK:
 		return
 	for name_: String in DEFAULTS:
-		if c.has_section_key("viewer", name_):
-			_values[name_] = _valid(name_, c.get_value("viewer", name_))
+		_values[name_] = _valid(name_, c.get_value("viewer", name_, DEFAULTS[name_]))
 
 
 func of(name_: String) -> Variant:

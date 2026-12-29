@@ -159,6 +159,34 @@ pub fn write_holo(out: impl Write + Seek, splats: &[Splat], opt: &WriteOptions) 
     Ok(manifest)
 }
 
+/// Copies a `.holo` with another manifest. Entries whose name `keep` refuses are left out, those in `more` are added at the
+/// end. Everything else stays as it is, byte by byte.
+pub fn rewrite(
+    input: impl Read + Seek, out: impl Write + Seek, manifest: &Manifest, keep: impl Fn(&str) -> bool, more: &[(String, Vec<u8>)],
+) -> Result<()> {
+    let mut old = ZipArchive::new(input)?;
+    manifest_of(&mut old)?;
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut zip = ZipWriter::new(out);
+    zip.start_file("mimetype", stored)?;
+    zip.write_all(MIMETYPE.as_bytes())?;
+    zip.start_file("manifest.json", stored)?;
+    zip.write_all(&serde_json::to_vec_pretty(manifest)?)?;
+    for i in 0..old.len() {
+        let file = old.by_index_raw(i)?;
+        let name = file.name();
+        if name != "mimetype" && name != "manifest.json" && keep(name) && more.iter().all(|m| m.0 != name) {
+            zip.raw_copy_file(file)?;
+        }
+    }
+    for (name, data) in more {
+        zip.start_file(name.as_str(), stored)?;
+        zip.write_all(data)?;
+    }
+    zip.finish()?.flush()?;
+    Ok(())
+}
+
 fn entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64) -> Result<Vec<u8>> {
     let file = zip.by_name(name).with_context(|| format!("{name} is missing"))?;
     ensure!(file.size() <= limit, "{name} is too large");
@@ -235,6 +263,16 @@ mod tests {
         assert!(m.chunks.len() > 1);
         let first = &back[..m.chunks[0].count as usize];
         assert!(first.windows(2).all(|w| w[0].importance() >= w[1].importance() * 0.95));
+
+        let mut other = Cursor::new(Vec::new());
+        let changed = Manifest { title: "Other".into(), lite: None, ..m.clone() };
+        let more = [("note.txt".to_string(), b"hello".to_vec())];
+        rewrite(Cursor::new(&raw), &mut other, &changed, |name| !name.starts_with("lite/"), &more).unwrap();
+        let (n, same) = read_splats(Cursor::new(other.get_ref())).unwrap();
+        assert!(n.title == "Other" && n.lite.is_none() && same.len() == 500);
+        let zip = ZipArchive::new(other).unwrap();
+        let names: Vec<_> = zip.file_names().collect();
+        assert!(names[0] == "mimetype" && names.contains(&"note.txt") && !names.iter().any(|n| n.starts_with("lite/")));
 
         let at = raw.windows(4).position(|w| w == chunk::MAGIC).unwrap() + 60;
         raw[at] ^= 0xff;

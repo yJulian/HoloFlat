@@ -338,6 +338,79 @@ Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatar
 - [ ] On two headsets in two networks, with the TURN server of Cloudflare, with the container on a rented server
 - [ ] Networks without UDP: the library knows TURN only over UDP
 - [ ] The viewer for the PC over the internet: it is one file, and the plugin would have to lie beside it
+
+### 6n. Drawing on the headset, floor and teleport (planned on 2026-12-29, not started)
+Wanted: more splats on the headset, with a choice as on the PC; near things in more detail than distant ones; the right floor
+height on stairs; a way down from a higher place. Nothing of this was tried on a headset yet. "Artificial" is a made-up stair.
+
+**Causes**
+- Floor: `Recording::walkable` guesses whole storeys (0, 2.7, 5.4 m) from the height of the head, and knows nothing below 0. On
+  the artificial stairs 59.6% of the way is off by more than 10 cm, up to 1.33 m
+- Teleport: `Teleport.aim` ends at the first level it crosses, also where nobody may stand. From above that is always the own one
+- Height while walking: the origin changes only with a jump, so really walking up the stairs leaves it wrong
+- Splats: `HoloFile.read` takes `lite` for every budget below the full count. With a million splats, 500,000 chosen shows
+  200,000, on the PC as well. Simply thinning the full scan instead is no way out, that costs more than it brings (see Results, F6)
+
+**Step 1: small fixes in the app**
+- [ ] `teleport.gd` `aim`: fly on if standing there is not allowed. Helps scans that exist already, but only a little: 82 of 2,520
+      artificial arcs from above land below, before 0
+- [ ] "Back to the start" in `scan_menu` and `_show_meeting`
+- [ ] Quads of 2.24 instead of 2.8 sigma in `splat.gdshader`: 36% less to fill, 46 to 48 dB the same picture
+- [ ] Foveation, `xr/openxr/foveation_level` and dynamic. It is off without these
+- [ ] Frame rate, sorting and loading time in the log, so that the next steps can be measured
+
+**Step 2: measure on the headset** (before anything bigger, see the list at the end of this section)
+
+**Step 3: floor**
+- [ ] `teleport.gd`: heights per cell instead of a few levels, snap to free cells within 0.4 m, land on steps, otherwise go on to
+      the next free floor below. `level_below` needs the place as well (`desktop_controls.gd`)
+- [ ] `recording.rs` `walkable`: height from the depth maps below the way, one height for large flat floors, no cells over an
+      abyss. Tried: 0.4% of the way off by more than 10 cm on the artificial stairs, -3 to +1 cm on three real flat recordings
+- [ ] `holoflat fix-floor`: does the same for finished scans whose recording is still there, and replaces only the manifest. From
+      the splats alone 38% of the cells were off by more than 10 cm, so not without the recording
+- [ ] The height follows the floor while walking, only while the head moves sideways, can be switched off. The same on the PC
+- [ ] A variant of `holoflat demo` with stairs, a gallery and a part below 0, for `pipeline.rs` and `run.gd`
+- The app must be updated before or together with the PC program: older ones find even fewer places among many heights
+- `walkable` stays as it is in the format
+
+**Step 4: optimised files and the choice of splats**
+- [ ] `lod.rs`: levels with 1/2, 1/4 and 1/8 of the splats per chunk, merged instead of left out. In the format as optional
+      `levels` per chunk, version stays 1. About 88% more bytes, so meetings should perhaps send the file without them
+- [ ] At the end of a computation, on import, and as `holoflat optimize` and a button for finished scans. No training needed
+- [ ] `holo_file.gd` takes the best that fits the budget, `lite` or a level. Not compared yet: a trained `lite` and merged levels of
+      the same size
+- [ ] The choice in the window and in the menu of the scan: automatic, 200,000, 300,000, 500,000, 1 million, everything.
+      Automatic holds the frame rate, first with the resolution, then with the level
+- [ ] Both processes read the setting again when they come to the front, and a change keeps place and meeting
+
+**Step 5: native code** (needed from about 400,000)
+- [ ] Rust GDExtension with `crates/holo-format` for reading and sorting. On this PC with about a million splats 11.5 instead of
+      118 ms for sorting; reading 197,000 takes 19 instead of 303 ms. Needs the Android NDK and the Rust target for Android
+- [ ] 128 quads per instance, packed textures, leave out chunks that are out of sight
+
+**Step 6: detail by distance** (only if step 2 shows that the number of splats is the limit, for scans well above the budget)
+- [ ] A level per chunk by distance, chosen in the sort thread, with some slack against flickering and a short fade
+- [ ] For a jump: choose and sort for the target first, then go there
+
+**Measured:** similarity to the full scan, 16 real camera positions, flat (196,566 splats) and single room (135,002)
+
+| Splats | left out | merged | merged, by distance |
+| --- | --- | --- | --- |
+| 1/2, flat | 29.7 dB | 38.7 dB | 41.1 dB |
+| 1/4, flat | 24.2 dB | 32.1 dB | 33.4 dB |
+| 1/2, room | 29.6 dB | 37.6 dB | 35.2 dB |
+| 1/4, room | 23.7 dB | 31.8 dB | 30.1 dB |
+
+Against real photos of the flat: full 28.99, merged half 28.48, half left out 26.78 dB. By distance is better in the flat and worse
+in the room; 95% of the splats of the flat are within 8 m. Half the splats still fill each pixel 54 instead of 59 times, so if
+filling is the limit, only smaller quads, foveation and resolution help.
+
+**To find out on the headset**, same scan and spot, 60 s each, without the cable: `adb logcat -s VrApi` (FPS, App, GPU%, Fov)
+- [ ] Render size 1.0 and 0.7: if `App` falls by about half, filling is the limit
+- [ ] Quads 2.8 and 2.24, foveation off and on, each alone. Are the edges of the picture good enough?
+- [ ] 200,000, 300,000 and 500,000 of a scan with more. Guess: 300,000 to 400,000 at 72 Hz
+- [ ] A real recording with stairs: do the coordinates stay the same between storeys, does the sensor see the steps?
+
 ### 7. Still open
 - [x] Build the app on this PC (see README)
 - [x] Install it on the headset (2026-12-26, over Wi-Fi)

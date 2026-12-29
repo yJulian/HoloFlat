@@ -60,15 +60,56 @@ func chunk(count: int, red: int) -> PackedByteArray:
 
 
 ## A scan of two chunks with `full` splats. `lite`: 0 for none.
+func crc(d: PackedByteArray) -> int:
+	var c := 0xffffffff
+	for b in d:
+		c ^= b
+		for i in 8:
+			c = (c >> 1) ^ (0xedb88320 if c & 1 else 0)
+	return c ^ 0xffffffff
+
+
+## Writes a ZIP as HoloFlat does. That of Godot says "compressed" in the file even if it is told not to. Only the manifest has
+## a checksum, the rest would take too long and nobody looks at it.
+func store(path: String, files: Dictionary) -> void:
+	var data := StreamPeerBuffer.new()
+	var list := StreamPeerBuffer.new()
+	for file: String in files:
+		var name_ := file.to_utf8_buffer()
+		var d: PackedByteArray = files[file]
+		var at := data.get_position()
+		for where: StreamPeerBuffer in [data, list]:
+			where.put_u32(StoredZip.LOCAL if where == data else StoredZip.ENTRY)
+			if where == list:
+				where.put_u16(20)
+			for n in [20, 0, 0, 0, 0]:
+				where.put_u16(n)
+			for n in [crc(d) if file == "manifest.json" else 0, d.size(), d.size()]:
+				where.put_u32(n)
+			where.put_u16(name_.size())
+			where.put_u16(0)
+		for n in [0, 0, 0, 0, 0]:
+			list.put_u16(n)
+		list.put_u32(at)
+		list.put_data(name_)
+		data.put_data(name_)
+		data.put_data(d)
+	var from := data.get_position()
+	data.put_data(list.data_array)
+	data.put_u32(StoredZip.END)
+	for n in [0, 0, files.size(), files.size()]:
+		data.put_u16(n)
+	data.put_u32(list.data_array.size())
+	data.put_u32(from)
+	data.put_u16(0)
+	FileAccess.open(path, FileAccess.WRITE).store_buffer(data.data_array)
+
+
 func scan(name_: String, full: int, lite: int, levels: bool) -> String:
 	var path := FOLDER.path_join(name_ + ".holo")
-	var zip := ZIPPacker.new()
-	zip.compression_level = ZIPPacker.COMPRESSION_NONE
-	zip.open(path)
+	var files := {}
 	var add := func(file: String, d: PackedByteArray) -> void:
-		zip.start_file(file)
-		zip.write_file(d)
-		zip.close_file()
+		files[file] = d
 	var m := { "format": "holoflat", "version": 1, "title": name_, "kind": "room", "created_unix": 0, "splat_count": full,
 			"min": [0, 0, 0], "max": [1, 1, 1], "spawn": { "position": [0.5, 0, 0.5], "yaw": 0.3 }, "walk_cell": 0.25, "walkable": [], "chunks": [] }
 	if lite > 0:
@@ -88,27 +129,23 @@ func scan(name_: String, full: int, lite: int, levels: bool) -> String:
 			add.call(l.file, chunk(lite / 2, 2))
 			m.lite.chunks.push_back(l)
 	add.call("manifest.json", JSON.stringify(m).to_utf8_buffer())
-	zip.close()
+	store(path, files)
 	return path
 
 
 ## A copy of a scan with another manifest.
 func changed(path: String, change: Callable) -> String:
-	var from := ZIPReader.new()
+	var from := StoredZip.new()
 	from.open(path)
-	var to := ZIPPacker.new()
-	to.open(path + ".changed")
-	for file in from.get_files():
-		var d := from.read_file(file)
+	var files := {}
+	for file: String in from._entries:
+		var d := from.read(file)
 		if file == "manifest.json":
 			var m: Dictionary = JSON.parse_string(d.get_string_from_utf8())
 			change.call(m)
 			d = JSON.stringify(m).to_utf8_buffer()
-		to.start_file(file)
-		to.write_file(d)
-		to.close_file()
-	from.close()
-	to.close()
+		files[file] = d
+	store(path + ".changed", files)
 	return path + ".changed"
 
 
@@ -159,6 +196,25 @@ func versions() -> void:
 		var path := changed(lite, func(m: Dictionary) -> void: m.chunks = strange)
 		check(HoloFile.load_file(path, 400).error.contains("damaged") and HoloFile.offers(HoloFile.about(path)).is_empty(),
 				"without a list of the splats it is damaged: %s" % [strange])
+	var direct := StoredZip.new()
+	check(direct.open(all) == OK and direct._other == null and direct.has("lite/00001.hsp") and not direct.has("lite/1"), "files of HoloFlat are read directly")
+	var again := ZIPPacker.new()
+	again.open(FOLDER.path_join("packed.holo")) # compressed, as other programs do it
+	for file: String in direct._entries:
+		again.start_file(file)
+		again.write_file(direct.read(file))
+		again.close_file()
+	again.close()
+	var p := HoloFile.load_file(FOLDER.path_join("packed.holo"), 800)
+	check(direct.open(FOLDER.path_join("packed.holo")) == OK and direct._other != null, "others are not")
+	check(p.error == "" and p.version.name == "level 1" and p.positions.size() == 800, "a file that was packed again can be read %s" % p.error)
+	var bytes_of := FileAccess.get_file_as_bytes(all)
+	var cut := FOLDER.path_join("cut.holo")
+	var quiet := 0
+	for n in [0, 10, 21, 22, 500, bytes_of.size() / 2, bytes_of.size() - 1, bytes_of.size() - 30]:
+		FileAccess.open(cut, FileAccess.WRITE).store_buffer(bytes_of.slice(0, n))
+		quiet += int(HoloFile.load_file(cut, 0).error == "")
+	check(quiet == 0, "a file that is cut off is not opened")
 	var f := HoloFile.new()
 	f.stopped = true
 	f.read(all, 0)

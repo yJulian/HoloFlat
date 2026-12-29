@@ -109,11 +109,11 @@ static func offers(of: Dictionary) -> Array[int]:
 
 
 func read(path: String, budget: int) -> void:
-	var zip := ZIPReader.new()
+	var zip := StoredZip.new()
 	if zip.open(path) != OK:
 		error = "Cannot open the file: " + path
 		return
-	var parsed: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
+	var parsed: Variant = JSON.parse_string(zip.read("manifest.json").get_string_from_utf8())
 	if not parsed is Dictionary or parsed.get("format") != "holoflat":
 		error = "This is not a HoloFlat file."
 	elif int(parsed.get("version", 0)) != 1:
@@ -129,11 +129,10 @@ func read(path: String, budget: int) -> void:
 			for c: Dictionary in manifest.chunks:
 				c.erase("levels")
 			error = _read_version(zip, budget)
-	zip.close()
 
 
 ## Returns what went wrong.
-func _read_version(zip: ZIPReader, budget: int) -> String:
+func _read_version(zip: StoredZip, budget: int) -> String:
 	for list: Variant in [positions, position_data, rotation_data, scale_data, color_data, chunks]:
 		list.clear()
 	progress = 0.0
@@ -141,7 +140,7 @@ func _read_version(zip: ZIPReader, budget: int) -> String:
 	for f: String in version.files:
 		if stopped:
 			return "Not needed any more."
-		if not zip.file_exists(f) or not _decode(zip.read_file(f), version.share):
+		if not _decode(zip.read(f), version.share):
 			return "The file is damaged (%s)." % f
 		progress += 1.0 / version.files.size()
 	return "" if not positions.is_empty() else "The file contains no splats."

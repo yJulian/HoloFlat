@@ -47,8 +47,10 @@ static func set_me(what: String, value: Variant) -> void:
 	c.save(SETTINGS)
 
 
-## The code in groups of three digits.
+## The code in groups of three digits, or a short one as it is.
 static func readable(code_: String) -> String:
+	if code_.length() < 6:
+		return code_
 	var parts := PackedStringArray()
 	for i in range(0, code_.length(), 3):
 		parts.push_back(code_.substr(i, 3))

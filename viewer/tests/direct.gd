@@ -2,7 +2,8 @@ extends "res://tests/meeting.gd"
 ## Three people meet over the internet way, one with the headset app and two made up. Needs crates/holo-meet running and
 ## the WebRTC plugin in addons/webrtc_native:
 ## godot --path viewer res://tests/direct.tscn -- --headset-ui [--relay] --at <ip:port> --password <password> --scan <file> [--out <folder>]
-## With --relay only connections over the TURN server are allowed.
+## With --relay only connections over the TURN server are allowed. With --key <app.json> instead of --at and --password, the
+## app is one that was built for this server.
 
 var at := ""
 
@@ -35,17 +36,52 @@ func type(text: String) -> void:
 		await click(c)
 
 
+## Another app, like the one from GitHub, does not get into a server that wants a key.
+func with_key(path: String) -> void:
+	at = JSON.parse_string(FileAccess.get_file_as_string(path)).server
+	var why := [""]
+	var stranger := person(false)
+	stranger.over.connect(func(w: String) -> void: why[0] = w)
+	stranger.open(at, "", { "name": "Eve", "color": Color.RED }, func() -> Transform3D: return Transform3D(), "")
+	await until(func() -> bool: return why[0] != "" or stranger.code != "")
+	check(why[0].contains("does not answer") and stranger.code == "", "without the key nobody gets in")
+	stranger.queue_free()
+	DirectMeeting.read_key(path)
+	check(DirectMeeting.url_of(at).begins_with("wss://"), "with it, everything is encrypted")
+
+
+func type_server(password: String) -> void:
+	await type(at)
+	await shot("direct_server")
+	await click("Next")
+	await type("Wrong-1aB")
+	check(find_text("Wrong-1aB") != null, "a password can have capital letters")
+	await shot("direct_password")
+	await click("Next")
+	await until(func() -> bool: return find_text("password of the meeting server is wrong") != null)
+	check(find_text("password of the meeting server is wrong") != null, "a wrong password is told")
+	await click("Change the server")
+	await click("Next")
+	await type(password)
+	await click("Next")
+
+
 func value(name_: String) -> String:
 	var args := OS.get_cmdline_user_args()
 	return args[args.find(name_) + 1]
 
 
 func _ready() -> void:
-	at = value("--at")
-	var password := value("--password")
+	var keyed := OS.get_cmdline_user_args().has("--key")
+	DirectMeeting.read_key("") # not the one of this PC
+	if keyed:
+		await with_key(value("--key"))
+	else:
+		at = value("--at")
+	var password := "" if keyed else value("--password")
 	var relay := OS.get_cmdline_user_args().has("--relay")
 	var before := { "server": Meeting.setting("server", null), "password": Meeting.setting("password", null) }
-	Meeting.set_me("server", null)
+	Meeting.set_me("server", "10.0.0.1:1" if keyed else null) # from an app before, does not count any more
 	Meeting.set_me("password", null)
 	check(DirectMeeting.is_possible(), "the plugin is there")
 	check(DirectMeeting.url_of("meet.example.org") == "wss://meet.example.org/meet" and DirectMeeting.url_of("10.0.0.1:5") == "ws://10.0.0.1:5/meet",
@@ -64,21 +100,10 @@ func _ready() -> void:
 	await click("Meet here")
 	await shot("direct_choice")
 	await click("Over the internet")
-	await type(at)
-	await shot("direct_server")
-	await click("Next")
-	await type("Wrong-1aB")
-	check(find_text("Wrong-1aB") != null, "a password can have capital letters")
-	await shot("direct_password")
-	await click("Next")
-	await until(func() -> bool: return find_text("password of the meeting server is wrong") != null)
-	check(find_text("password of the meeting server is wrong") != null, "a wrong password is told")
-	await click("Change the server")
-	await click("Next")
-	await type(password)
-	await click("Next")
+	if not keyed:
+		await type_server(password)
 	await until(func() -> bool: return main.meeting != null and main.meeting.people == 1)
-	check(main.meeting != null and main.meeting.code.length() == 9, "the meeting is open")
+	check(main.meeting != null and main.meeting.code.length() == (4 if keyed else 9), "the meeting is open")
 	var code: String = main.meeting.code
 	await wait(0.2)
 	check(find_text("Code  " + Meeting.readable(code)) != null, "and shows its code: " + Meeting.readable(code))
@@ -186,7 +211,7 @@ func _ready() -> void:
 	guest.leave()
 	await wait(0.5)
 	main.join_page()
-	await type("000000000")
+	await type("0".repeat(code.length()))
 	await click("Join")
 	await until(func() -> bool: return find_text("Not joined") != null)
 	check(find_text("There is no meeting with this code.") != null, "a wrong code can be entered again")

@@ -332,7 +332,10 @@ Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatar
 - [x] The meeting point on Cloudflare (`cloudflare/worker.js`), and the same for an own server (`crates/holo-meet`,
       `packaging/meet`). One test for both
 - [x] `viewer/tests/direct.gd`: three people, broken connections, and all of it over a TURN server (coturn)
-- [ ] On two headsets in two networks, on a deployed Worker, with the TURN server of Cloudflare
+- [x] A deployed Worker, tested from the PC
+- [x] The own server as one container with one port: the relay is part of `crates/holo-meet` now, coturn is not needed any more
+- [x] A key for one server and one app (`holo-meet new-key`): encrypted without a domain, and no other app gets in
+- [ ] On two headsets in two networks, with the TURN server of Cloudflare, with the container on a rented server
 - [ ] Networks without UDP: the library knows TURN only over UDP
 - [ ] The viewer for the PC over the internet: it is one file, and the plugin would have to lie beside it
 ### 7. Still open

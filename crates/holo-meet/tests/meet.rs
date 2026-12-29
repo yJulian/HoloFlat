@@ -2,7 +2,7 @@
 //! there with the password "pass", so that cloudflare/worker.js can be held against the same.
 
 use futures_util::{SinkExt, StreamExt};
-use holo_meet::{router, Meet, Options, MOST_PEOPLE};
+use holo_meet::{router, Meet, Options, Relay, MOST_PEOPLE};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -70,13 +70,14 @@ impl Line {
     }
 }
 
-fn options() -> Options {
-    Options { password: "pass".into(), turn: Some(("turn.example.org:3478".into(), "secret".into())), behind_proxy: true }
+async fn options() -> Options {
+    let relay = Relay::start("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    Options { password: "pass".into(), token: None, relay: Some(relay), behind_proxy: true }
 }
 
 #[tokio::test]
 async fn people_find_each_other() {
-    let port = server(options()).await;
+    let port = server(options().await).await;
     let no = call(port, "1.0.0.1", json!({ "do": "open", "password": "x" })).await.until("error").await;
     assert_eq!(no["why"], "password");
 
@@ -88,7 +89,8 @@ async fn people_find_each_other() {
     assert!(in_a["ice"][0]["urls"][0].as_str().unwrap().starts_with("stun:"));
     if std::env::var("MEET_TEST_PORT").is_err() {
         let turn = &in_a["ice"][1];
-        assert_eq!(turn["urls"], json!(["turn:turn.example.org:3478"]));
+        let url = turn["urls"][0].as_str().unwrap();
+        assert!(url.starts_with("turn:127.0.0.1:") && !url.ends_with(&format!(":{port}")), "{url}: not the port of the proxy");
         assert!(turn["username"].as_str().unwrap().contains(':') && turn["credential"].as_str().unwrap().len() == 28);
     }
 
@@ -134,7 +136,7 @@ async fn people_find_each_other() {
 
 #[tokio::test]
 async fn a_meeting_has_limits() {
-    let port = server(options()).await;
+    let port = server(options().await).await;
     let mut a = call(port, "1.0.0.1", json!({ "do": "open", "password": "pass" })).await;
     let code = a.until("you").await["code"].clone();
     let mut inside = Vec::new();

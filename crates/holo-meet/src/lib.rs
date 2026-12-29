@@ -1,20 +1,27 @@
-//! Where headsets find each other. Nothing but names, colours and the addresses for a direct connection passes through
-//! here: scans, heads and voices go from headset to headset. The messages are described in docs/FORMAT.md.
+//! Where headsets find each other. Names, colours and the addresses for a direct connection pass through here. Scans, heads
+//! and voices go from headset to headset, or encrypted over the relay if there is no direct way. The messages are described
+//! in docs/FORMAT.md.
+
+mod key;
+mod relay;
+
+pub use key::{Key, NAME};
+pub use relay::Relay;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::header::{AUTHORIZATION, HOST};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use base64::Engine;
-use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub const MOST_PEOPLE: usize = 8;
@@ -24,6 +31,8 @@ const MOST_KNOCKING: usize = 5;
 const MAX_MESSAGE: usize = 32 << 10;
 const MAX_MESSAGES: u32 = 60; // per second
 const CODE_LENGTH: usize = 9;
+/// Where only the own app gets in, nobody else can guess.
+const SHORT_CODE: usize = 4;
 const NAME_LENGTH: usize = 24;
 /// From one address in a minute: wrong codes, wrong passwords and meetings that were opened.
 const TRIES: u32 = 10;
@@ -36,13 +45,14 @@ const GRACE: Duration = Duration::from_secs(30);
 const KNOCK: Duration = Duration::from_secs(120);
 /// Nobody was there for this long: the meeting is over.
 const EMPTY: Duration = Duration::from_secs(30 * 60);
-const TURN_TIME: u64 = 12 * 3600;
 
 #[derive(Default)]
 pub struct Options {
+    /// To open a meeting. Without one, everybody can who gets here.
     pub password: String,
-    /// Address and shared secret.
-    pub turn: Option<(String, String)>,
+    /// Only for apps that show this.
+    pub token: Option<String>,
+    pub relay: Option<Relay>,
     pub behind_proxy: bool,
 }
 
@@ -65,7 +75,17 @@ struct Guest {
     color: String,
     line: mpsc::Sender<Message>,
     line_id: u64,
+    ice: Value,
     since: Instant,
+}
+
+/// A connection, before it is clear whose it is.
+struct Caller {
+    from: IpAddr,
+    line: mpsc::Sender<Message>,
+    line_id: u64,
+    /// The servers for the direct connection, with a password. Only who is let in gets them.
+    ice: Value,
 }
 
 struct Room {
@@ -141,15 +161,6 @@ enum Word {
     Leave,
 }
 
-#[derive(Serialize)]
-struct Ice {
-    urls: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential: Option<String>,
-}
-
 /// Why somebody is not let in. The second part is for the app.
 type Refusal = (&'static str, &'static str);
 
@@ -193,27 +204,30 @@ impl Meet {
         self.tries.lock().unwrap().entry(from).or_insert((Instant::now(), 0)).1 += 1;
     }
 
-    /// Servers for the direct connection. The password for TURN is only good for some hours, as coturn wants it with
-    /// use-auth-secret.
-    fn ice(&self) -> Vec<Ice> {
-        let Some((address, secret)) = &self.options.turn else { return Vec::new() };
-        let until = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() + TURN_TIME;
-        let username = format!("{until}:{}", &token()[..8]);
-        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(secret.as_bytes()).expect("any length is fine");
-        mac.update(username.as_bytes());
-        let credential = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
-        vec![
-            Ice { urls: vec![format!("stun:{address}")], username: None, credential: None },
-            Ice { urls: vec![format!("turn:{address}")], username: Some(username), credential: Some(credential) },
-        ]
+    /// The relay is where the headset found this server: `host` is what it calls it, like 203.0.113.7:47120. So nobody has
+    /// to tell the server its own address.
+    fn ice(&self, host: &str) -> Value {
+        let Some(relay) = &self.options.relay else { return json!([]) };
+        let (name, port) = match host.rsplit_once(':') {
+            Some((name, port)) if !port.ends_with(']') => (name, port.parse().ok()),
+            _ => (host, None),
+        };
+        let good = |b: u8| b.is_ascii_alphanumeric() || b".-:[]".contains(&b);
+        if name.is_empty() || !name.bytes().all(good) {
+            return json!([]);
+        }
+        // A proxy only passes on the web address, so its port is not the one of the relay.
+        let port = port.filter(|_| !self.options.behind_proxy).unwrap_or(relay.port());
+        json!(relay.servers(name, port))
     }
 
-    fn welcome(&self, code: &str, room: &Room, p: &Person) -> Value {
-        json!({ "you": p.id, "code": code, "token": p.token, "ice": self.ice(), "people": room.list() })
+    fn welcome(&self, code: &str, room: &Room, p: &Person, ice: &Value) -> Value {
+        json!({ "you": p.id, "code": code, "token": p.token, "ice": ice, "people": room.list() })
     }
 
     /// Lets the first word decide. Returns the room and the own number there.
-    fn enter(&self, hello: Hello, from: IpAddr, line: &mpsc::Sender<Message>, line_id: u64) -> Result<(String, u32), Refusal> {
+    fn enter(&self, hello: Hello, caller: &Caller) -> Result<(String, u32), Refusal> {
+        let (from, line) = (caller.from, &caller.line);
         if !self.may_try(from) {
             return Err(("Too many attempts. Try again in a minute.", "later"));
         }
@@ -222,21 +236,22 @@ impl Meet {
         match hello {
             Hello::Open { password, name, color } => {
                 self.count_try(from);
-                if !same(&password, &self.options.password) {
+                if !self.options.password.is_empty() && !same(&password, &self.options.password) {
                     return Err(("The password of the meeting server is wrong.", "password"));
                 }
                 if rooms.len() >= MOST_ROOMS {
                     return Err(("There are too many meetings on this server.", "later"));
                 }
                 let code = loop {
-                    let n = u64::from_le_bytes(random()) % 10u64.pow(CODE_LENGTH as u32);
-                    let code = format!("{n:0CODE_LENGTH$}");
+                    let length = if self.options.token.is_some() { SHORT_CODE } else { CODE_LENGTH };
+                    let n = u64::from_le_bytes(random()) % 10u64.pow(length as u32);
+                    let code = format!("{n:0length$}");
                     if !rooms.contains_key(&code) {
                         break code;
                     }
                 };
                 let mut room = Room { people: Vec::new(), knocking: Vec::new(), next: 2, used: Instant::now() };
-                self.add(&code, &mut room, (1, clean_name(&name, 1), clean_color(&color)), line, line_id);
+                self.add(&code, &mut room, (1, clean_name(&name, 1), clean_color(&color)), (line, caller.line_id, &caller.ice));
                 rooms.insert(code.clone(), room);
                 Ok((code, 1))
             }
@@ -255,7 +270,15 @@ impl Meet {
                 room.next += 1;
                 let (name, color) = (clean_name(&name, id), clean_color(&color));
                 room.tell_all(&json!({ "knock": { "id": id, "name": name, "color": color } }));
-                room.knocking.push(Guest { id, name, color, line: line.clone(), line_id, since: Instant::now() });
+                room.knocking.push(Guest {
+                    id,
+                    name,
+                    color,
+                    line: line.clone(),
+                    line_id: caller.line_id,
+                    ice: caller.ice.clone(),
+                    since: Instant::now(),
+                });
                 say(line, &json!({ "waiting": true }));
                 Ok((code, id))
             }
@@ -276,10 +299,10 @@ impl Meet {
                 if fresh || !p.is_there() {
                     p.session += 1;
                 }
-                (p.line, p.line_id, p.gone) = (Some(line.clone()), line_id, None);
+                (p.line, p.line_id, p.gone) = (Some(line.clone()), caller.line_id, None);
                 room.used = Instant::now();
                 let p = &room.people[at];
-                say(line, &self.welcome(&code, room, p));
+                say(line, &self.welcome(&code, room, p, &caller.ice));
                 for g in &room.knocking {
                     say(line, &json!({ "knock": { "id": g.id, "name": g.name, "color": g.color } }));
                 }
@@ -290,8 +313,8 @@ impl Meet {
         }
     }
 
-    fn add(&self, code: &str, room: &mut Room, who: (u32, String, String), line: &mpsc::Sender<Message>, line_id: u64) {
-        let (id, name, color) = who;
+    fn add(&self, code: &str, room: &mut Room, who: (u32, String, String), how: (&mpsc::Sender<Message>, u64, &Value)) {
+        let ((id, name, color), (line, line_id, ice)) = (who, how);
         room.people.push(Person {
             id,
             name,
@@ -303,7 +326,7 @@ impl Meet {
             gone: None,
         });
         room.used = Instant::now();
-        say(line, &self.welcome(code, room, &room.people[room.people.len() - 1]));
+        say(line, &self.welcome(code, room, &room.people[room.people.len() - 1], ice));
         room.tell_all(&json!({ "people": room.list() }));
     }
 
@@ -329,7 +352,7 @@ impl Meet {
                 } else if room.people.iter().filter(|p| p.is_there()).count() >= MOST_PEOPLE {
                     say(&g.line, &refusal(("This meeting is full.", "later")));
                 } else {
-                    self.add(code, room, (g.id, g.name, g.color), &g.line, g.line_id);
+                    self.add(code, room, (g.id, g.name, g.color), (&g.line, g.line_id, &g.ice));
                 }
             }
             Word::Alive => {}
@@ -379,7 +402,18 @@ pub fn router(meet: Arc<Meet>) -> Router {
     Router::new()
         .route("/", get(|| async { "HoloFlat meeting point\n" }))
         .route("/meet", get(connect))
+        .layer(from_fn_with_state(meet.clone(), only_the_app))
         .with_state(meet)
+}
+
+async fn only_the_app(State(meet): State<Arc<Meet>>, request: Request, next: Next) -> Response {
+    if let Some(token) = &meet.options.token {
+        let shown = request.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+        if !shown.is_some_and(|s| same(s, token)) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 async fn connect(
@@ -395,10 +429,11 @@ async fn connect(
         IpAddr::V6(a) => IpAddr::V6((a.to_bits() >> 64 << 64).into()), // a whole network has one owner
         a => a,
     };
-    ws.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |s| attend(meet, s, from))
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    ws.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |s| attend(meet, s, from, host))
 }
 
-async fn attend(meet: Arc<Meet>, mut socket: WebSocket, from: IpAddr) {
+async fn attend(meet: Arc<Meet>, mut socket: WebSocket, from: IpAddr, host: String) {
     let first = tokio::time::timeout(FIRST_WORD, async {
         loop {
             match socket.recv().await? {
@@ -411,11 +446,12 @@ async fn attend(meet: Arc<Meet>, mut socket: WebSocket, from: IpAddr) {
     let Ok(Some(text)) = first.await else { return };
     let (line, mut news) = mpsc::channel(128);
     let line_id = meet.lines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let caller = Caller { from, line, line_id, ice: meet.ice(&host) };
     let entered = match serde_json::from_str(&text) {
-        Ok(hello) => meet.enter(hello, from, &line, line_id),
+        Ok(hello) => meet.enter(hello, &caller),
         Err(_) => Err(("This server speaks another version of HoloFlat.", "version")),
     };
-    drop(line); // so that `news` ends when nobody has a line to this person any more
+    drop(caller); // so that `news` ends when nobody has a line to this person any more
     let (code, id) = match entered {
         Ok(place) => place,
         Err(why) => {

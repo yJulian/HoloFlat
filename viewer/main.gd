@@ -16,7 +16,6 @@ const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the t
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
 const PC_CODE := 6 # digits of a meeting over the PC
-const DIRECT_CODE := 9 # and over the internet
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
 var teleport := Teleport.new()
@@ -403,7 +402,7 @@ func scan_menu() -> void:
 
 
 func meet_page() -> void:
-	var others := [["Meeting server", server_page.bind(meet_page, meet_page)]] if DirectMeeting.is_possible() else []
+	var others := _to_server(meet_page, meet_page) if DirectMeeting.is_possible() else []
 	ui.show_meet(Meeting.me(), Meeting.COLORS, func(c: Color) -> void: Meeting.set_me("color", c), name_page, join_page, others)
 
 
@@ -414,22 +413,22 @@ func name_page() -> void:
 
 
 func join_page() -> void:
-	var direct := DirectMeeting.is_possible()
-	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", DIRECT_CODE if direct else PC_CODE, false, "Join",
-			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == DIRECT_CODE, _join, meet_page)
+	var direct := DirectMeeting.code_length() if DirectMeeting.is_possible() else PC_CODE
+	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", maxi(direct, PC_CODE), false, "Join",
+			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == direct, _join, meet_page)
 
 
 ## The length of the code tells which way it is. Whoever has one needs no pairing.
 func _join(code: String) -> void:
-	if code.length() == DIRECT_CODE:
-		_knock(code)
-	else:
+	if code.length() == PC_CODE:
 		with_pc(_join_now.bind(code), Callable(), false)
+	else:
+		_knock(code)
 
 
 ## Over the internet. The scan is fetched here, and the room then takes the place in the meeting over.
 func _knock(code: String) -> void:
-	if Meeting.setting("server", "") == "":
+	if DirectMeeting.server() == "":
 		server_page(_knock.bind(code), join_page)
 		return
 	var page := ui.show_progress("Join a meeting", "Connecting to the meeting server", [["Cancel", meet_page]])
@@ -443,35 +442,39 @@ func _knock(code: String) -> void:
 	way.fetched.connect(func(path: String) -> void: end.path = path)
 	way.over.connect(func(why: String) -> void: end.why = why)
 	add_child(way)
-	way.knock(Meeting.setting("server", ""), code, Meeting.me())
+	way.knock(DirectMeeting.server(), code, Meeting.me())
 	while page == ui.page and end.path == "" and end.why == "":
 		await get_tree().process_frame
 	if page != ui.page:
 		way.leave()
 	elif end.why != "":
 		way.queue_free()
-		ui.show_message("Not joined", end.why, [["Enter again", join_page],
-				["Meeting server", server_page.bind(_knock.bind(code), join_page)]], meet_page, "people")
+		ui.show_message("Not joined", end.why, [["Enter again", join_page]] + _to_server(_knock.bind(code), join_page), meet_page, "people")
 	else:
 		var invitation := way.hand_over()
 		way.queue_free()
 		_meet(end.path, invitation)
 
 
+## The button for the page below, unless the app only knows its own server.
+func _to_server(then: Callable, back: Callable) -> Array:
+	return [] if DirectMeeting.has_own_server() else [["Meeting server", server_page.bind(then, back)]]
+
+
 ## Where people find each other over the internet. Everybody types it in once.
 func server_page(then: Callable, back: Callable) -> void:
-	ui.show_letters("Meeting server", "The address that all of you use, for example meet.example.org.", Meeting.setting("server", ""), 50, "Next",
+	ui.show_letters("Meeting server", "The address that all of you use, for example meet.example.org.", DirectMeeting.server(), 50, "Next",
 			func(t: String) -> void:
 				if t == "":
 					return
-				if t != Meeting.setting("server", ""):
+				if t != DirectMeeting.server():
 					Meeting.set_me("password", null)
 				Meeting.set_me("server", t)
 				then.call(), back, true)
 
 
 func password_page(then: Callable, back: Callable) -> void:
-	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % Meeting.setting("server", ""), "", 40, "Next",
+	ui.show_letters("Password", "Whoever opens meetings on %s needs it. Guests do not." % DirectMeeting.server(), "", 40, "Next",
 			func(t: String) -> void:
 				Meeting.set_me("password", t)
 				then.call(), back, true, true)
@@ -527,12 +530,13 @@ func _open_meeting() -> void:
 
 
 func _open_direct() -> void:
-	if Meeting.setting("server", "") == "":
+	var server := DirectMeeting.server()
+	if server == "":
 		server_page(_open_direct, _open_meeting)
-	elif Meeting.setting("password", null) == null:
+	elif Meeting.setting("password", null) == null and not DirectMeeting.has_own_server():
 		password_page(_open_direct, _open_meeting)
 	else:
-		_enter({ "server": Meeting.setting("server", "") })
+		_enter({ "server": server })
 		scan_menu()
 
 
@@ -583,9 +587,12 @@ func _on_meeting_over(why: String) -> void:
 		desktop.ui.tell(why)
 	elif never_open:
 		set_passthrough(true)
-		ui.show_message("No meeting", why, [["Try again", _open_direct], ["Change the server", func() -> void:
-			Meeting.set_me("password", null)
-			server_page(_open_direct, scan_menu)]], scan_menu, "people")
+		var ways := [["Try again", _open_direct]]
+		if not DirectMeeting.has_own_server():
+			ways.push_back(["Change the server", func() -> void:
+				Meeting.set_me("password", null)
+				server_page(_open_direct, scan_menu)])
+		ui.show_message("No meeting", why, ways, scan_menu, "people")
 		ui.open(camera.global_transform)
 	else:
 		notice(why)

@@ -228,7 +228,7 @@ bends while they speak. Up to 8 people fit into a meeting.
 
 | | Over the internet | Over the PC |
 | --- | --- | --- |
-| Code | 9 digits, and somebody inside has to let you in | 6 digits, also in the HoloFlat window on the PC |
+| Code | 9 digits (4 on a server [only for your own app](#meetings-over-the-internet)), and somebody inside has to let you in | 6 digits, also in the HoloFlat window on the PC |
 | Needs | a [meeting server](#meetings-over-the-internet) once, no PC | the PC with the scan, reached by all: in the same Wi-Fi or through a VPN |
 | Heads, voices and the scan go | from headset to headset, encrypted | through the PC, not encrypted. Do not open its port to the internet |
 
@@ -268,8 +268,41 @@ npx wrangler secret put TURN_KEY_API_TOKEN
 Everybody types the address in once, below **Meet**, **Meeting server**. Only who opens meetings needs the password; the
 headset asks for it.
 
-**On your own server** with podman or docker, x86 or ARM, and a domain that points to it. Open the ports 80 and 443 (TCP),
-3478 (UDP and TCP) and 49160 to 49359 (UDP).
+**On your own server**, one container for everything, with the relay in it. For x86 and ARM, with podman or docker:
+
+```sh
+podman run -d --name holoflat-meet --network host --restart always -e MEET_PASSWORD=<password> ghcr.io/yjulian/holoflat-meet
+```
+
+- Open port 47120 in the firewall, for **TCP and UDP**. `-e MEET_PORT=...` changes it.
+- On the headsets, enter `<IP address>:47120` as the meeting server. Everybody who knows the password can open meetings
+  there and bring a scan along, up to 200 at the same time.
+- Without root, run `loginctl enable-linger` once, or podman stops it as soon as you log out. With
+  `systemctl --user enable podman-restart` it also comes back after a restart of the server.
+- `podman build -t holoflat-meet -f packaging/meet/Dockerfile https://github.com/yJulian/HoloFlat.git` builds the image on
+  the server itself.
+
+Like this the connection to the server is not encrypted: others on the way, for example in a public Wi-Fi, can read the password,
+the names and the codes. Scans, heads and voices are always encrypted, but somebody who can also change the traffic could get in
+between. So take a password that you use nowhere else, or one of the two ways below.
+
+**Only for your own app**, encrypted and without a password. This makes a key with two parts, in `packaging/meet/key`:
+
+```powershell
+cargo run --release -p holo-meet -- new-key <address of the server>:47120
+$env:QUEST_KEYSTORE = ...       # see "Build the Quest app"
+pwsh packaging/quest.ps1        # makes dist/HoloFlat-Quest-with-key.apk
+```
+
+- `server.env` belongs on the server: start the container with `--env-file server.env` instead of `-e MEET_PASSWORD=...`.
+- `app.json` is built into the app. It then knows the address and the certificate of the server, and nobody has to type in
+  anything but the code of a meeting, which only has 4 digits there. This app only uses this server, and every other app,
+  also the one from Releases, does not get in.
+- Whoever has this app has the key. So give it only to those who may come, and do not publish it. To lock everybody out again,
+  delete the folder, make a new key and build the app anew.
+
+**With a domain** that points to the server, it gets a certificate that every app accepts. Open the ports 80 and 443 (TCP) and
+47120 (UDP).
 
 ```sh
 git clone https://github.com/yJulian/HoloFlat && cd HoloFlat/packaging/meet

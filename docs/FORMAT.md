@@ -108,8 +108,11 @@ and passes it on to all others without looking into it. Whoever sends nothing fo
 
 ### Meetings over the internet
 
-The meeting point is `cloudflare/worker.js` or `crates/holo-meet`, at `wss://<server>/meet`. Every message is JSON. The first one
-of the headset says what it wants, within 15 seconds:
+The meeting point is `cloudflare/worker.js` or `crates/holo-meet`, at `wss://<server>/meet`, or `ws://` with an IP address. A server
+with a key (`MEET_KEY`) is always at `wss://`. It has a certificate for the name `holoflat` that only its own app knows, and answers
+403 without the header `Authorization: Bearer <token>`. Its codes have 4 digits, all others 9.
+
+Every message is JSON. The first one of the headset says what it wants, within 15 seconds:
 
 | First message | Meaning |
 | --- | --- |

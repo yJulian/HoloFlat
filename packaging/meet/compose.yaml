@@ -1,9 +1,9 @@
-# Meetings over the internet, see "Your own meeting server" in README.md. Works with podman and docker.
+# The server for meetings with a domain and a certificate, see "Meetings over the internet" in README.md. Works with podman
+# and docker. Without a domain the first container is enough.
 #
-# All three use the network of the server directly: the relay needs many ports, and so everybody keeps their own address.
+# Both use the network of the server directly, so everybody keeps their own address.
 
 services:
-  # Brings the headsets together. Only the proxy below reaches it.
   meet:
     image: localhost/holoflat-meet
     build:
@@ -12,41 +12,9 @@ services:
     network_mode: host
     restart: always
     environment:
-      MEET_BIND: 127.0.0.1
+      MEET_BIND: 127.0.0.1 # only the proxy reaches the web part; the relay on UDP is open
       MEET_PASSWORD: ${MEET_PASSWORD}
-      MEET_TURN: ${MEET_DOMAIN}:3478
-      MEET_TURN_SECRET: ${MEET_TURN_SECRET}
       MEET_BEHIND_PROXY: "true"
-
-  # Tells the headsets their address in the internet, and passes on what cannot go directly.
-  turn:
-    image: docker.io/coturn/coturn:4.19-alpine
-    network_mode: host
-    restart: always
-    environment:
-      DETECT_EXTERNAL_IP: "yes"
-    command:
-      - -n
-      - --log-file=stdout
-      - --listening-port=3478
-      - --min-port=49160
-      - --max-port=49359
-      - --use-auth-secret
-      - --static-auth-secret=${MEET_TURN_SECRET}
-      - --realm=${MEET_DOMAIN}
-      - --no-tls
-      - --no-multicast-peers
-      # Nobody gets into the network of the server through it.
-      - --denied-peer-ip=0.0.0.0-0.255.255.255
-      - --denied-peer-ip=10.0.0.0-10.255.255.255
-      - --denied-peer-ip=100.64.0.0-100.127.255.255
-      - --denied-peer-ip=127.0.0.0-127.255.255.255
-      - --denied-peer-ip=169.254.0.0-169.254.255.255
-      - --denied-peer-ip=172.16.0.0-172.31.255.255
-      - --denied-peer-ip=192.168.0.0-192.168.255.255
-      - --denied-peer-ip=::1
-      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 
   # Gets the certificate by itself. Leave it out if the server has a proxy already.
   proxy:

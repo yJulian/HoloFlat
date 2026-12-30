@@ -142,6 +142,7 @@ fn main() -> anyhow::Result<()> {
         steps: 0,
         correct: true,
         holdout: 8,
+        phone: None,
         progress: Arc::new(|_, _| {}),
         note: Arc::new(|t| println!("{t}")),
         cancel: Default::default(),

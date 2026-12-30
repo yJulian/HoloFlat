@@ -145,11 +145,26 @@ half, a quarter and an eighth, for which similar neighbours are merged. The head
 without computing them again. If the recording is still on the PC, it also corrects the height of the floor on stairs. The
 files get up to 90% larger. A scan that is on the headset already has to be loaded again from "On the PC" there.
 
+### Photos from a phone
+
+For places that are blurred in a scan. "Add photos" beside a recording shows a QR code. Scan it with a phone in the same
+Wi-Fi: a page opens on which you choose photos that you took with the normal camera app. Nothing has to be installed. The code
+is only good for this recording, and only while it is shown.
+
+Take 20 to 100 photos with the main lens (1x) and without flash, in the same light as during the scan and with nothing moved
+since. Go close to what is blurred, but keep some of its surroundings in the picture, because the PC finds out by the
+surroundings where a photo was taken. "Compute again" then uses them. The activity log tells how many found their place, for
+example "Phone: 24 of 30 photos placed". The others are left out. This needs COLMAP.
+
+This is an experiment. It was only tried with photos of the headset that were made to look like those of a phone: most found
+their place, but the scan did not get clearly better. Without such photos, everything is computed as before.
+
 ### Compute on another PC
 
 The list "Recordings" in the window shows everything that has arrived completely. "Export all", or "Export" beside a
 single one, writes a `.holoraw` file, a plain ZIP with all photos and depth maps. On the other PC, "Import" adds them
-to its list and "Compute" starts there without a headset. Recordings that are already there are left alone.
+to its list and "Compute" starts there without a headset. Recordings that are already there only get new
+photos from a phone.
 
 The finished scan is `data/scans/<id>.holo`. Copied into the same folder of the first PC, it appears in its list and in
 the headset. A `.holoraw` file contains photos of your home, so be careful whom you give it to.
@@ -168,7 +183,8 @@ cargo build --release --no-default-features
 
 - `holoflat serve` receives recordings from the headset and prints the address, the pairing code and what it
   is doing. `--quality fast|good|best` sets the time for a computation.
-- `holoflat process <recording> <scan.holo> --backend brush` computes a single recording.
+- `holoflat process <recording> <scan.holo> --backend brush` computes a single recording. `--photos <folder>`
+  adds photos from a phone.
 - `holoflat export-raw <file.holoraw>` packs all recordings, or those whose ids follow. `holoflat import-raw <file.holoraw>`
   adds them on another PC and prints their folders.
 - `holoflat optimize` prepares all finished scans for the headset, or only the files that follow.

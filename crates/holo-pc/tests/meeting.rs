@@ -43,6 +43,7 @@ async fn pc(name: &str) -> Pc {
         steps: 10,
         correct: false,
         holdout: 0,
+        phone: None,
         note: Arc::new(|_| {}),
         progress: Arc::new(|_, _| {}),
         cancel: Default::default(),

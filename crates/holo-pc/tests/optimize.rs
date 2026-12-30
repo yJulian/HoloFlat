@@ -208,6 +208,7 @@ fn a_computation_ends_with_levels() {
             steps: 10,
             correct: false,
             holdout: 0,
+            phone: None,
             note: Arc::new(move |t| n.lock().unwrap().push(t.into())),
             progress: Arc::new(move |_, text| {
                 stop.fetch_or(stop_at_the_end && text.starts_with("Preparing"), std::sync::atomic::Ordering::Relaxed);

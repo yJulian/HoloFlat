@@ -129,6 +129,9 @@ pub struct Recording {
     pub depths: Vec<DepthFrame>,
     /// Repaired views, which the computation takes like photos.
     pub beside: Vec<Beside>,
+    /// Photos from a phone whose places were found, with the full path of the file. Apart from `images`, as the floor, the
+    /// start and the size of the room follow from the way of the headset.
+    pub phone: Vec<ImageFrame>,
 }
 
 /// Brush 0.3 refuses images of a few kilobytes ("early eof"), as photos of a bare wall can be.
@@ -142,10 +145,22 @@ pub fn allowed_file(name: &str) -> bool {
     };
     match name.split_once('/') {
         None => matches!(name, "session.json" | "frames.jsonl"),
-        Some(("images", f)) => f.strip_suffix(".jpg").is_some_and(stem_ok),
+        Some(("images" | "phone", f)) => f.strip_suffix(".jpg").is_some_and(stem_ok),
         Some(("depth", f)) => f.strip_suffix(".bin").is_some_and(stem_ok),
         _ => false,
     }
+}
+
+fn every(photos: &mut Vec<ImageFrame>, n: usize) -> Vec<ImageFrame> {
+    if n < 2 || photos.len() < 2 * n {
+        return vec![];
+    }
+    let (mut kept, mut out) = (vec![], vec![]);
+    for (i, f) in std::mem::take(photos).into_iter().enumerate() {
+        if i % n == n / 2 { &mut out } else { &mut kept }.push(f);
+    }
+    *photos = kept;
+    out
 }
 
 impl Recording {
@@ -177,7 +192,7 @@ impl Recording {
         ensure!(!images.is_empty(), "the recording contains no usable images");
         images.sort_by_key(|f| f.t_ns);
         depths.sort_by_key(|f| f.t_ns);
-        Ok(Self { dir: dir.into(), session, images, depths, beside: vec![] })
+        Ok(Self { dir: dir.into(), session, images, depths, beside: vec![], phone: vec![] })
     }
 
     /// Depth in millimetres, row 0 at the top, 0 = no measurement or a wrong one.
@@ -197,15 +212,12 @@ impl Recording {
 
     /// Takes every n-th photo out and returns them.
     pub fn hold_out(&mut self, n: usize) -> Vec<ImageFrame> {
-        if n < 2 || self.images.len() < 2 * n {
-            return vec![];
-        }
-        let (mut kept, mut out) = (vec![], vec![]);
-        for (i, f) in std::mem::take(&mut self.images).into_iter().enumerate() {
-            if i % n == n / 2 { &mut out } else { &mut kept }.push(f);
-        }
-        self.images = kept;
-        out
+        every(&mut self.images, n)
+    }
+
+    /// The same for those from the phone.
+    pub fn hold_out_phone(&mut self, n: usize) -> Vec<ImageFrame> {
+        every(&mut self.phone, n)
     }
 
     /// Image taken closest in time.
@@ -214,8 +226,8 @@ impl Recording {
     }
 
     /// Puts a photo into the folder of a dataset, evened out if that was worked out.
-    fn write_photo(&self, f: &ImageFrame, dir: &Path) -> Result<()> {
-        let (src, dest) = (self.dir.join(&f.file), dir.join(&f.file));
+    fn write_photo(&self, f: &ImageFrame, dest: PathBuf) -> Result<()> {
+        let src = self.dir.join(&f.file);
         // A link to the photo may be left from an earlier run; writing into it would change the photo.
         let _ = std::fs::remove_file(&dest);
         if f.gain != no_gain() || f.shade != Shade::default() {
@@ -247,18 +259,26 @@ impl Recording {
         std::fs::create_dir_all(dir.join("images"))?;
         let failed = Mutex::new(None);
         on_all_cores(self.images.len(), |i| {
-            if let Err(e) = self.write_photo(&self.images[i], dir) {
+            if let Err(e) = self.write_photo(&self.images[i], dir.join(&self.images[i].file)) {
                 failed.lock().unwrap().get_or_insert(e);
             }
         });
         if let Some(e) = failed.into_inner().unwrap() {
             return Err(e);
         }
+        let mut list: Vec<(String, &ImageFrame)> = self.images.iter().map(|f| (f.file.clone(), f)).collect();
+        for (i, f) in self.phone.iter().enumerate() {
+            for time in 0..crate::phone::times(self.phone.len(), self.images.len()) {
+                let name = format!("images/phone_{i:03}_{time}.jpg");
+                self.write_photo(f, dir.join(&name))?;
+                list.push((name, f));
+            }
+        }
         let mut frames = Vec::new();
-        for f in &self.images {
+        for (name, f) in list {
             let m = Mat4::from_rotation_translation(f.pose.rotation(), f.pose.position()).transpose();
             frames.push(serde_json::json!({
-                "file_path": f.file, "w": f.w, "h": f.h,
+                "file_path": name, "w": f.w, "h": f.h,
                 "fl_x": f.fx, "fl_y": f.fy, "cx": f.cx, "cy": f.cy,
                 "transform_matrix": m.to_cols_array_2d(),
             }));

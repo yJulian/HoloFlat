@@ -3,13 +3,14 @@
 use crate::backend;
 use crate::fixer::{self, Fixer};
 use crate::lan::{self, Lan};
+use crate::phone_page::Door;
 use crate::raw::{self, RecordingInfo};
 use crate::server::{self, App, JobState, JobView, Quality, ScanInfo, Snapshot, Upload};
 use crate::usb::Cable;
 use anyhow::Result;
 use eframe::egui::{
     self, pos2, vec2, Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Id, Label, Layout,
-    Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, ViewportCommand,
+    Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2, ViewportCommand,
 };
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -89,7 +90,7 @@ pub fn run(opt: Options) -> Result<()> {
             let (target, data, bind) = (polled.clone(), opt.data.clone(), opt.bind);
             std::thread::spawn(move || poll(&target, &data, bind));
             let server = start(&runtime, &opt);
-            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, ask_fixer: false, tab: Tab::Scans, message: Default::default(), transfer: Default::default() }))
+            Ok(Box::new(Window { opt, runtime, server, polled, hidden_error: None, ask_close: false, ask_fixer: false, address: 0, removing: false, tab: Tab::Scans, message: Default::default(), transfer: Default::default() }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("Cannot open the window: {e}"))
@@ -122,6 +123,11 @@ struct Polled {
     recordings: Vec<RecordingInfo>,
 }
 
+/// When something in the folder with the photos from a phone changed.
+fn phone_changed(recording: &Path) -> Option<SystemTime> {
+    std::fs::metadata(crate::phone::folder(recording)).and_then(|m| m.modified()).ok()
+}
+
 #[derive(Clone)]
 struct Gpu {
     name: String,
@@ -151,7 +157,7 @@ fn poll(target: &Mutex<Polled>, data: &Path, bind: IpAddr) {
             let scans = server::scans(data).unwrap_or_default();
             target.lock().unwrap().scans = scans;
         }
-        let now = raw::complete(data);
+        let now: Vec<_> = raw::complete(data).into_iter().map(|(dir, at)| (phone_changed(&dir), dir, at)).collect();
         if now != arrived {
             arrived = now;
             let recordings = raw::list(data);
@@ -198,6 +204,10 @@ struct Window {
     hidden_error: Option<Instant>,
     ask_close: bool,
     ask_fixer: bool,
+    /// Which address of this PC the code for the phone contains.
+    address: usize,
+    /// Asked whether the photos from the phone shall go.
+    removing: bool,
     tab: Tab,
     /// How the last thing went that was started below the tabs.
     message: Arc<Mutex<Option<(Color32, String)>>>,
@@ -265,8 +275,12 @@ impl eframe::App for Window {
         if self.ask_fixer {
             self.fixer_dialog(&ctx);
         }
+        let door = self.server.as_ref().ok().and_then(|app| app.door());
+        if let Some(door) = &door {
+            self.phone_dialog(&ctx, door, &polled, snap.as_ref());
+        }
         // The GPU is busy computing, so draw no more often than the numbers change.
-        ctx.request_repaint_after(Duration::from_millis(if computing || receiving { 400 } else { 1000 }));
+        ctx.request_repaint_after(Duration::from_millis(if computing || receiving || door.is_some() { 400 } else { 1000 }));
         self.shoot(&ctx);
     }
 
@@ -428,7 +442,8 @@ impl Window {
                             _ if done => "computed",
                             _ => "not computed yet",
                         };
-                        let detail = format!("{} photos  ·  {}  ·  {note}", thousands(r.photos as u64), size(r.bytes));
+                        let phone = if r.phone > 0 { format!(" + {} from a phone", r.phone) } else { String::new() };
+                        let detail = format!("{} photos{phone}  ·  {}  ·  {note}", thousands(r.photos as u64), size(r.bytes));
                         let buttons = |ui: &mut Ui| {
                             ui.add_enabled_ui(snap.is_some() && !state.is_some_and(JobState::is_open), |ui| {
                                 let compute = if done { button(ui, "Compute again") } else { accent_button(ui, "Compute") };
@@ -441,6 +456,10 @@ impl Window {
                                     self.export(std::slice::from_ref(r));
                                 }
                             });
+                            let what = "Add photos from a phone for places that are blurred in the scan";
+                            if self.server.is_ok() && button(ui, "Add photos").on_hover_text(what).clicked() {
+                                self.add_photos(&r.id);
+                            }
                         };
                         row(ui, buttons, |ui| entry(ui, &r.title, &detail));
                     });
@@ -468,6 +487,12 @@ impl Window {
                 *message.lock().unwrap() = Some((ALERT, format!("Cannot compute the recording: {e:#}")));
             }
         });
+    }
+
+    fn add_photos(&self, id: &str) {
+        let Ok(app) = &self.server else { return };
+        *self.message.lock().unwrap() =
+            app.open_door(id).err().map(|e| (ALERT, format!("Cannot take photos from a phone: {e:#}")));
     }
 
     /// Asks for a file with `choose`, then runs `work` with it. One at a time.
@@ -598,6 +623,66 @@ impl Window {
         self.ask_fixer = !(load || later || dialog.should_close());
     }
 
+    /// Shows the code that opens the page for photos on a phone. It is only good while this is open.
+    fn phone_dialog(&mut self, ctx: &egui::Context, door: &Door, polled: &Polled, snap: Option<&Snapshot>) {
+        let there = polled.recordings.iter().find(|r| r.id == door.id).map_or(0, |r| r.phone);
+        let computing = snap.is_some_and(|s| s.jobs.iter().any(|j| j.id == door.id && j.status.state.is_open()));
+        let compute = if polled.scans.iter().any(|s| s.id == door.id) { "Compute again" } else { "Compute" };
+        let addresses = &polled.lan.main;
+        let frame = Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(14).inner_margin(22.0);
+        let dialog = egui::Modal::new(Id::unique("phone")).frame(frame).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.add(Label::new(strong(format!("Photos for “{}”", short(&door.title, 30)), 18.0)).truncate());
+            ui.add_space(4.0);
+            match addresses.get(self.address % addresses.len().max(1)) {
+                Some(ip) => {
+                    ui.label(RichText::new("Scan this with the camera of a phone that is in the same Wi-Fi.").color(WEAK));
+                    ui.add_space(8.0);
+                    let page = format!("http://{}/phone", std::net::SocketAddr::new(*ip, self.opt.port));
+                    ui.vertical_centered(|ui| qr_code(ui, &format!("{page}#{}", door.key), 230.0));
+                    ui.add_space(6.0);
+                    let other = |ui: &mut Ui| addresses.len() > 1 && button(ui, "Other address").clicked();
+                    if row(ui, other, |ui| ui.add(Label::new(RichText::new(&page).size(12.5).color(WEAK)).truncate())) {
+                        self.address += 1;
+                    }
+                }
+                None => drop(ui.label(RichText::new("This PC is in no network that a phone could reach.").color(ALERT))),
+            }
+            ui.add_space(6.0);
+            let text = match (door.received, door.used) {
+                (0, None) if there == 0 => "No photos from a phone yet".into(),
+                (0, None) => format!("{there} photos from a phone so far"),
+                (0, Some(_)) => "Phone connected, choose the photos there".into(),
+                (n, _) => format!("{n} received, {there} from a phone in all"),
+            };
+            ui.label(strong(text, 15.0).color(if door.used.is_some() { ACCENT } else { TEXT }));
+            hint(ui, "20 to 100 photos of what looks blurred, in the same light as the scan and with some surroundings in the \
+                      picture. They count when the room is computed again.");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let compute = there > 0 && !computing && accent_button(ui, compute).clicked();
+                let close = button(ui, "Close").clicked();
+                let ask = if self.removing { "Really remove all?" } else { "Remove photos" };
+                (compute, close, there > 0 && !computing && button(ui, ask).clicked())
+            })
+            .inner
+        });
+        let (compute, close, remove) = dialog.inner;
+        let Ok(app) = &self.server else { return };
+        if remove && self.removing {
+            let failed = app.remove_phone_photos(&door.id).err();
+            *self.message.lock().unwrap() = failed.map(|e| (ALERT, format!("Cannot remove the photos: {e:#}")));
+        }
+        self.removing = if remove { !self.removing } else { self.removing };
+        if compute || close || dialog.should_close() {
+            self.removing = false;
+            app.close_door();
+        }
+        if compute {
+            self.compute(&door.id);
+        }
+    }
+
     fn load_fixer(&self) {
         let Ok(app) = self.server.as_ref().cloned() else { return };
         let polled = self.polled.clone();
@@ -617,6 +702,22 @@ impl Window {
                 eprintln!("{}: {e}", path.display());
             }
         });
+    }
+}
+
+fn qr_code(ui: &mut Ui, text: &str, size: f32) {
+    let Ok(code) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else { return };
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, Color32::WHITE);
+    // Cameras need the light edge, four squares wide. Whole pixels keep the squares equal.
+    let px = ui.ctx().pixels_per_point();
+    let one = (size * px / (code.size() + 8) as f32).floor().max(1.0) / px;
+    let start = ((rect.center() - Vec2::splat(one * code.size() as f32 / 2.0)) * px).round() / px;
+    for (x, y) in (0..code.size()).flat_map(|y| (0..code.size()).map(move |x| (x, y))) {
+        if code.get_module(x, y) {
+            let at = start + vec2(x as f32, y as f32) * one;
+            ui.painter().rect_filled(Rect::from_min_size(at, Vec2::splat(one)), 0.0, Color32::BLACK);
+        }
     }
 }
 
@@ -1167,6 +1268,8 @@ mod tests {
             hidden_error: None,
             ask_close: false,
             ask_fixer: false,
+            address: 0,
+            removing: false,
             tab: Tab::Scans,
             message: Default::default(),
             transfer: Default::default(),

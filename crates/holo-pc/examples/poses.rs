@@ -26,6 +26,7 @@ fn main() -> anyhow::Result<()> {
         steps: 0,
         correct: true,
         holdout: 0,
+        phone: None,
         progress: Arc::new(|_, t| eprint!("\r{t}          ")),
         note: Arc::new(|t| println!("\r{t}          ")),
         cancel: Default::default(),

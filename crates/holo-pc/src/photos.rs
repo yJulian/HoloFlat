@@ -7,7 +7,7 @@
 use crate::backend::{brief, run_watched, Job};
 use crate::recording::{ImageFrame, Pose, Recording};
 use anyhow::{anyhow, ensure, Context, Result};
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DMat3, DQuat, DVec3, Vec2};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
@@ -156,7 +156,7 @@ fn flip() -> DQuat {
     DQuat::from_xyzw(1.0, 0.0, 0.0, 0.0)
 }
 
-fn to_colmap(p: &Pose) -> (DQuat, DVec3) {
+pub(crate) fn to_colmap(p: &Pose) -> (DQuat, DVec3) {
     let r = flip() * p.rotation().as_dquat().normalize().inverse();
     (r, -(r * p.position().as_dvec3()))
 }
@@ -198,16 +198,19 @@ struct Lens {
 }
 
 /// A photo as COLMAP places it.
-struct Shot {
-    number: i64,
-    rot: DQuat,
-    pos: DVec3,
+pub(crate) struct Shot {
+    pub number: i64,
+    pub lens: u32,
+    pub rot: DQuat,
+    pub pos: DVec3,
     /// For each spot that stands out in the photo the number of its detail. Nothing if no other photo shows it.
-    spots: Vec<Option<u32>>,
+    pub spots: Vec<Option<u32>>,
+    /// Where they are in the picture.
+    pub at: Vec<Vec2>,
 }
 
 impl Shot {
-    fn details(&self) -> impl Iterator<Item = u32> + '_ {
+    pub fn details(&self) -> impl Iterator<Item = u32> + '_ {
         self.spots.iter().flatten().copied()
     }
 
@@ -218,16 +221,16 @@ impl Shot {
 }
 
 #[derive(Default)]
-struct Model {
+pub(crate) struct Model {
     /// By file name.
-    photos: BTreeMap<String, Shot>,
-    lenses: BTreeMap<u32, [f64; 4]>,
+    pub photos: BTreeMap<String, Shot>,
+    pub lenses: BTreeMap<u32, [f64; 4]>,
     /// Where each detail is.
-    details: HashMap<u32, DVec3>,
+    pub details: HashMap<u32, DVec3>,
     error: f64,
 }
 
-fn read_model(dir: &Path) -> Result<Model> {
+pub(crate) fn read_model(dir: &Path) -> Result<Model> {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).with_context(|| format!("{name} is missing"));
     let numbers = |w: &[&str]| w.iter().map(|v| v.parse::<f64>().map_err(Into::into)).collect::<Result<Vec<f64>>>();
     let mut m = Model::default();
@@ -239,8 +242,11 @@ fn read_model(dir: &Path) -> Result<Model> {
         let n = numbers(&w[1..8])?;
         let (rot, pos) = from_colmap(DQuat::from_xyzw(n[1], n[2], n[3], n[0]), DVec3::new(n[4], n[5], n[6]));
         // Those without a match have the number -1.
-        let spots = lines.next().unwrap_or("").split_whitespace().skip(2).step_by(3).map(|p| p.parse().ok());
-        m.photos.insert(w[9].into(), Shot { number: w[0].parse()?, rot, pos, spots: spots.collect() });
+        let line: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+        let spots = line.iter().skip(2).step_by(3).map(|p| p.parse().ok()).collect();
+        let at = line.as_chunks::<3>().0.iter().map(|[x, y, _]| Ok(Vec2::new(x.parse()?, y.parse()?)));
+        let at = at.collect::<Result<_>>()?;
+        m.photos.insert(w[9].into(), Shot { number: w[0].parse()?, lens: w[8].parse()?, rot, pos, spots, at });
     }
     for l in read("cameras.txt")?.lines().filter(|l| !l.starts_with('#')) {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -360,9 +366,9 @@ fn groups(photos: &[&Shot]) -> Vec<Vec<usize>> {
 }
 
 /// Two photos by number, and which spots of theirs show the same.
-struct Same {
-    photos: [i64; 2],
-    spots: Vec<[u32; 2]>,
+pub(crate) struct Same {
+    pub photos: [i64; 2],
+    pub spots: Vec<[u32; 2]>,
 }
 
 /// Where the headset loses its place, the recording has a jump. Each part between two jumps is right in itself, but
@@ -443,15 +449,23 @@ fn join(m: &mut Model, same: &[Same]) -> (Vec<Vec<i64>>, bool) {
 }
 
 /// COLMAP numbers the photos in the order in which its threads finish them.
-fn numbers(database: &Path) -> Result<HashMap<String, i64>> {
+pub(crate) fn numbers(database: &Path) -> Result<HashMap<String, i64>> {
     let db = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = db.prepare("SELECT name, image_id FROM images")?;
     let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// COLMAP's numbers for the photos and the lens of each.
+pub(crate) fn lens_numbers(database: &Path) -> Result<HashMap<i64, u32>> {
+    let db = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = db.prepare("SELECT image_id, camera_id FROM images")?;
+    let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// What COLMAP found in two photos at once.
-fn matches(database: &Path) -> Result<Vec<Same>> {
+pub(crate) fn matches(database: &Path) -> Result<Vec<Same>> {
     let db = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = db.prepare("SELECT pair_id, data FROM two_view_geometries WHERE rows >= ?1")?;
     let same = query.query_map([MIN_MATCHES], |r| {
@@ -480,6 +494,47 @@ fn anchor(database: &Path, places: &[(i64, usize, DVec3)]) -> Result<()> {
     Ok(all.commit()?)
 }
 
+/// From and to which share of the time something takes.
+pub(crate) type Shares = (f32, f32);
+
+/// Runs a command of COLMAP. Each of them starts at 0 again, so the shares tell where it is among all of them.
+pub(crate) fn run(
+    colmap: &Path,
+    job: &Job,
+    what: &'static str,
+    command: &str,
+    (from, to): Shares,
+    quiet: Duration,
+    add: &dyn Fn(&mut Command),
+) -> Result<()> {
+    let say = move |job: &Job, p: f32| (job.progress)(0.0, &format!("{what}, {:.0}%", 100.0 * p));
+    say(job, from);
+    let mut cmd = Command::new(colmap);
+    cmd.arg(command).args(["--log_target", "stderr", "--log_color", "0"]);
+    add(&mut cmd);
+    crate::hide_console(&mut cmd);
+    let shown = job.clone();
+    run_watched(cmd, "COLMAP", job, quiet, move |line| {
+        if let Some(p) = started(line) {
+            say(&shown, from + p * (to - from));
+        }
+        false
+    })
+}
+
+/// How far a detail may be from where it should be, in pixels.
+pub(crate) fn limits(c: &mut Command, limit: f32) {
+    let (px, angle) = (limit.to_string(), (limit / 4.0).max(1.0).to_string());
+    for o in ["tri_merge_max_reproj_error", "tri_complete_max_reproj_error", "filter_max_reproj_error"] {
+        c.arg(format!("--Mapper.{o}")).arg(&px);
+    }
+    for o in ["tri_create_max_angle_error", "tri_continue_max_angle_error"] {
+        c.arg(format!("--Mapper.{o}")).arg(&angle);
+    }
+    c.args(["--Mapper.extract_colors", "0"]);
+}
+
+/// Leaves the folder `photos` with what COLMAP found, some hundred megabytes, for those who go on with it.
 pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     let dir = std::path::absolute(job.work_dir.join("photos"))?;
     if dir.exists() {
@@ -488,23 +543,9 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
     std::fs::create_dir_all(&dir)?;
     let photos = std::path::absolute(&rec.dir)?;
     let database = dir.join("database.db");
-    // One number for all steps, because each of COLMAP's own starts at 0 again. `from` and `to` are shares of the time.
     let doing = Cell::new("Comparing the photos");
-    let run = |command: &str, (from, to): (f32, f32), quiet: Duration, add: &dyn Fn(&mut Command)| -> Result<()> {
-        let what = doing.get();
-        let say = move |job: &Job, p: f32| (job.progress)(0.0, &format!("{what}, {:.0}%", 100.0 * p));
-        say(job, from);
-        let mut cmd = Command::new(colmap);
-        cmd.arg(command).args(["--log_target", "stderr", "--log_color", "0"]);
-        add(&mut cmd);
-        crate::hide_console(&mut cmd);
-        let shown = job.clone();
-        run_watched(cmd, "COLMAP", job, quiet, move |line| {
-            if let Some(p) = started(line) {
-                say(&shown, from + p * (to - from));
-            }
-            false
-        })
+    let run = |command: &str, share: Shares, quiet: Duration, add: &dyn Fn(&mut Command)| -> Result<()> {
+        run(colmap, job, doing.get(), command, share, quiet, add)
     };
 
     // One lens per eye and picture size.
@@ -575,16 +616,6 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
         let [fx, fy, cx, cy] = l.k;
         writeln!(cameras, "{} PINHOLE {} {} {fx} {fy} {cx} {cy}", i + 1, l.w, l.h)?;
     }
-    let limits = |c: &mut Command, limit: f32| {
-        let (px, angle) = (limit.to_string(), (limit / 4.0).max(1.0).to_string());
-        for o in ["tri_merge_max_reproj_error", "tri_complete_max_reproj_error", "filter_max_reproj_error"] {
-            c.arg(format!("--Mapper.{o}")).arg(&px);
-        }
-        for o in ["tri_create_max_angle_error", "tri_continue_max_angle_error"] {
-            c.arg(format!("--Mapper.{o}")).arg(&angle);
-        }
-        c.args(["--Mapper.extract_colors", "0"]);
-    };
     // Moves all photos until their details meet, starting where they are now.
     let improve = |name: &str, now: &[Pose], from: f32| -> Result<Model> {
         let dir = dir.join(name);
@@ -648,9 +679,7 @@ pub fn refine(rec: &mut Recording, colmap: &Path, job: &Job) -> Result<Report> {
         model = improve(&format!("joined{more}"), &now, 0.0)?;
         parts = join(&mut model, &same);
     }
-    let report = apply(rec, &model, &parts.0, &lens_of)?;
-    let _ = std::fs::remove_dir_all(&dir); // hundreds of megabytes that nobody needs again
-    Ok(report)
+    apply(rec, &model, &parts.0, &lens_of)
 }
 
 /// Takes the corrected positions over into the recording. `parts` are the numbers of the photos that belong together,
@@ -819,6 +848,7 @@ mod tests {
             steps: 0,
             correct: true,
             holdout: 0,
+            phone: None,
             progress: Arc::new(|_, _| {}),
             note: Arc::new(move |t| to.lock().unwrap().push(t.into())),
             cancel: Default::default(),
@@ -929,7 +959,8 @@ mod tests {
 
     /// A photo with a hundred other spots, shown by no other photo, before these details.
     fn shot(number: i64, (rot, pos): (DQuat, DVec3), details: impl IntoIterator<Item = u32>) -> Shot {
-        Shot { number, rot, pos, spots: vec![None; 100].into_iter().chain(details.into_iter().map(Some)).collect() }
+        let spots = vec![None; 100].into_iter().chain(details.into_iter().map(Some)).collect();
+        Shot { number, lens: 1, rot, pos, spots, at: vec![] }
     }
 
     #[test]

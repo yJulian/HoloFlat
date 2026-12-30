@@ -33,6 +33,8 @@ pub struct Job {
     pub correct: bool,
     /// Every n-th photo is kept out of the computation to measure the result with; 0 for none.
     pub holdout: usize,
+    /// Folder with photos from a phone, instead of those that belong to the recording.
+    pub phone: Option<PathBuf>,
     pub progress: Progress,
     /// Takes results worth remembering, a line each.
     pub note: Arc<dyn Fn(&str) + Send + Sync>,

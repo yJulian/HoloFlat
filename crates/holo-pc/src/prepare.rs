@@ -3,13 +3,52 @@
 
 use crate::backend::{brief, Job};
 use crate::recording::Recording;
-use crate::{colors, depth, photos};
+use crate::{colors, depth, phone, photos};
 use anyhow::Result;
 
 pub fn run(rec: &mut Recording, job: &Job) -> Result<()> {
     photos(rec, job)?;
+    let placed = phone_places(rec, job);
+    let _ = std::fs::remove_dir_all(job.work_dir.join("photos")); // hundreds of megabytes that nobody needs again
+    let placed = placed?;
     depth_maps(rec, job)?;
-    colors(rec, job)
+    colors(rec, job)?;
+    phone_colors(rec, job, placed)
+}
+
+/// They need the corrected positions of the headset.
+fn phone_places(rec: &Recording, job: &Job) -> Result<Vec<phone::Placed>> {
+    let files = phone::files(&job.phone.clone().unwrap_or_else(|| phone::folder(&rec.dir)));
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(job.work_dir.join("phone")); // of photos that were removed since
+        return Ok(vec![]);
+    }
+    let result = match photos::program() {
+        Some(colmap) => phone::place(rec, &files, &colmap, job),
+        None => Err(anyhow::anyhow!("COLMAP is missing")),
+    };
+    job.check()?;
+    Ok(match result {
+        Ok(placed) => {
+            (job.note)(&format!("Phone: {} of {} photos placed", placed.len(), files.len()));
+            placed
+        }
+        Err(e) => {
+            (job.note)(&format!("Phone photos left out: {}", brief(&e)));
+            vec![]
+        }
+    })
+}
+
+fn phone_colors(rec: &mut Recording, job: &Job, placed: Vec<phone::Placed>) -> Result<()> {
+    if placed.is_empty() {
+        return Ok(());
+    }
+    attempt(rec, job, |rec| {
+        let r = phone::finish(rec, placed, job)?;
+        let [before, after] = [r.before, r.after].map(|v| v * 100.0);
+        Ok(format!("Phone: colours differ from the headset by {after:.1}% instead of {before:.1}%"))
+    })
 }
 
 /// Keeps the change only if the step succeeds. Cancelling is the only error that gets through.

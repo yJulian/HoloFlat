@@ -193,7 +193,7 @@ pub(crate) mod tests {
             pose: pose(i), gain: [1.0; 3], shade: Default::default(),
         };
         let session = Session { version: 1, title: String::new(), kind: Default::default() };
-        Wall(Recording { dir: dir.clone(), session, images: (0..maps).map(photo).collect(), depths, beside: vec![] })
+        Wall(Recording { dir: dir.clone(), session, images: (0..maps).map(photo).collect(), depths, beside: vec![], phone: vec![] })
     }
 
     fn at(x: f32, y: f32, z: f32) -> Splat {

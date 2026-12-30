@@ -76,22 +76,29 @@ in the examples can be chosen freely.
 `LENS_DISTORTION`), if the headset reports them. The PC does not need them; they help to track down
 blurred or shifted pictures.
 
+`phone/*.jpg` are photos of the same room that a phone added later. Nothing tells where they were taken, the PC finds that
+out. They are used in the order of their names. Programs that do not know them can ignore them.
+
 ## `.holoraw`
 
 A ZIP with one or more recordings, to compute them on another PC. Each lies in a folder named after its id (16
 hexadecimal digits), exactly as described above: `<id>/session.json`, `<id>/images/...`, `<id>/depth/...`,
-`<id>/frames.jsonl`. HoloFlat stores without compression, but reads compressed entries as well. The time of the entries
+`<id>/phone/...` if there are any, `<id>/frames.jsonl`. HoloFlat stores without compression, but reads compressed entries as well. The time of the entries
 is when the recording arrived, in UTC.
 
-Folders around the ids and all other entries are ignored. A recording whose id already exists is not touched.
+Folders around the ids and all other entries are ignored. A recording whose id already exists is not touched,
+except that photos in `phone/` that it does not have yet are added.
 
 ## Interface of the PC program
 
-HTTP on port 47110. Every request except `/api/pair` and those of a meeting needs `Authorization: Bearer <key>`. The PC answers
+HTTP on port 47110. Every request except `/api/pair`, those of a meeting and those of a phone needs `Authorization: Bearer <key>`. The PC answers
 the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","version":1,"port":47110}`.
 
 | Request | Purpose |
 | --- | --- |
+| `GET /phone` | The page on which a phone chooses photos. The QR code in the window opens it with a key behind the `#` |
+| `GET /api/phone` | With the key of the QR code: `{"title":"...","photos":3,"most":200}`; 401 once the code is closed |
+| `POST /api/phone` | With the same key: adds a JPEG of up to 32 MB to the recording of the QR code; 201, 200 if it was there already, 409 if there are too many, 422 with `{"error":"..."}` if it is not usable |
 | `POST /api/pair` | Exchange `{"code":"123456"}` for `{"key":"..."}`; after 5 wrong attempts a new code applies |
 | `GET /api/backends` | Backends and whether they are ready |
 | `POST /api/recordings` | Create a recording, body as in `session.json`; optional `?files=N` with the number of files that follow, so the PC can show the progress |

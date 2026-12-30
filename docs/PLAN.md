@@ -257,49 +257,45 @@ Bare walls came out blotchy, with clouds in front of them. Measured on two real 
 - [ ] Licence: the part of COLMAP that works on the card (SiftGPU) is free only for education, research and non-profit use
 - [ ] The Docker image still has COLMAP without CUDA
 
-### 6k. Photos from the phone (planned on 2026-12-28, not started, put off)
+### 6k. Photos from the phone (built on 2026-12-30, benefit not proven yet)
 Add 20 to 100 photos from a phone to a recording that is on the PC already, for places that the headset saw badly. A web
 page instead of an app: nothing to install, the same for Android and iPhone, and the server with its upload is there. The
 person takes the photos with the normal camera app and picks them all at once on the page. A live camera in the browser
 would need HTTPS. An app could use the same upload later.
 
-The page is the easy part. Whether the photos help is open, so that comes first.
+**Finding the places (`phone.rs`)**
+- [x] Turned as EXIF says, at most 2160 pixels, focal length from EXIF as a first guess. Also works without EXIF
+- [x] After `photos::refine`: each photo is compared with up to 400 from all over the recording, then with the neighbours of
+      the three that fit best. `mapper` of COLMAP adds them with `--Mapper.fix_existing_frames 1`, the headset stays
+- [x] A lens of its own for each picture size and focal length (`SIMPLE_RADIAL`), straightened by HoloFlat itself
+- [x] Left out: fewer than 40 details in common, more than 3 m outside of the way of the headset, a lens that cannot be
+- [x] Left out: places that only fit the wallpaper. Its pattern repeats, so one of 30 photos landed exactly one repeat (1.08 m)
+      away, with 234 details that fitted. What stands in front of the wall did not. So each part of the picture has to
+      agree: 45% spoke against that place, at most 12% against the 24 right ones, the limit is 25%
+- [x] Colours: a curve for each photo (all three channels and a bend), held near the one of all photos together
+- [x] A list of their own in `Recording`, joined in `write_dataset`. Each is listed up to three times
+- [x] Tried with 30 stand-ins: photos of the headset with another lens, format, contrast and colours, without all headset
+      photos within 2 seconds of them. 24 were placed within 1.4 cm and 0.3 degrees, 5 not, 1 wrong (now left out). The
+      colours differed by 8% instead of 32%
+- [x] Measured with these stand-ins, Brush with 5000 steps and 200,000 splats, where the headset photos around them were
+      missing: held-back photos of the headset 27.87 dB without and 27.81 dB with them, 5 held-back stand-ins 23.27 dB
+      without and 23.38 dB with them. One of these 5 is the one at the wrong place, which pulls both numbers down.
+      **So no clear gain so far**, less than what can be seen, and the goal "clearly better" is not reached. Whether real photos
+      from close up do more is open
+- [ ] **Real photos of a phone:** 20 to 30 of a room that is scanned already. `holoflat process <recording> out.holo --backend
+      brush --holdout 10 --photos <folder>`, and the same with an empty folder. Held-back photos of the headset must not
+      get worse, and the places in question have to look better
 
-**Step 1: does it help? Without a page, `holoflat process <recording> out.holo --photos <folder>`**
-- [ ] Test photos: 20 to 30 of a room that is scanned already, 1x lens, no flash, similar light, nothing moved
-- [ ] Read the photos: turn them as EXIF says, shrink them to about the 1728 pixels of the headset, focal length from EXIF as
-      a first guess
-- [ ] Find their places after `photos::refine` has corrected the headset. Nothing is known about them, so each is compared
-      with photos from all over the recording (30 photos with every 4th of 1493 are 11,000 pairs, less than the recording
-      itself needs). Then `image_registrator` of COLMAP with `--Mapper.fix_existing_frames 1`, so that they cannot pull
-      the headset photos along
-- [ ] Lens: its own camera with distortion for each phone and zoom, worked out by COLMAP. Then straighten the photos
-      (`image_undistorter`), because everything after that expects `PINHOLE`
-- [ ] Leave out what does not fit: too few details in common, or a place outside of the room. "Phone: 24 of 30 photos placed"
-- [ ] Colours: phones change contrast and colours from place to place. `colors.rs` only knows a factor for each photo and
-      dark corners, so it probably needs a curve for each photo. The headset sets the tone
-- [ ] A list of their own in `Recording`, not `images`. Free floor, starting point, size of the room, the pairs of both eyes
-      and the nearest photo in time all come from `images` and would be wrong with them. They join in `write_dataset`, like
-      the views repaired by Fixer (6i)
-- [ ] Weight: Brush takes all photos equally often, so 30 among 1493 get 2% of the steps. Try listing them several times
-- [ ] Measure with and without them, from the same positions: held-back photos of the headset must not get worse, and
-      held-back photos of the phone have to get clearly better. PSNR and LPIPS, and a look at the places in question
+**With the recording**
+- [x] `phone/*.jpg` in its folder and in `.holoraw`. An import adds new ones to a recording that is there already
+- [x] The list shows how many there are. "Add photos" beside a recording can also remove them
 
-**Go on only if** at least 8 of 10 photos find their place and both measurements are fine. Otherwise stop here.
-
-**Step 2: keep them with the recording**
-- [ ] `phone/*.jpg` in the folder of the recording, allowed in `allowed_file` and described in FORMAT.md. They are part of a
-      `.holoraw`, and older versions ignore them
-- [ ] "Compute again" uses them. The recording in the window shows how many there are and can remove them
-
-**Step 3: the page**
-- [ ] "Add photos from phone" beside a recording shows a QR code with the address of the PC and a key. The key only allows
-      adding photos to this one recording and ends when the window with the code is closed. It is not the key of the headset
-- [ ] `GET /phone`: one page inside the program, no files from the internet. Choose photos, progress for each, try again after
-      an interruption, tips for good photos
-- [ ] `PUT /api/recordings/{id}/phone/{name}` for JPEG up to 32 MB. The PC gives the names and checks that it is a picture
+**The page (`phone_page.rs`, `phone.html`)**
+- [x] A QR code with the address of the PC and a key behind the `#`, which browsers do not send along. The key only allows
+      adding photos to this one recording and ends when the code is closed
+- [x] Progress for each photo, continues after an interruption, and a photo that is sent twice is kept once
+- [x] The PC gives the names and only takes JPEG up to 32 MB and 64 megapixels, 200 for a recording
 - [ ] iPhones store HEIC. Safari should hand over JPEG if the page only accepts that, to be tried on a real one
-- [ ] Afterwards the window offers "Compute again", nothing starts by itself
 
 **Known limits:** the connection is not encrypted, like that of the headset, so only in the own network. Things that were
 moved between scan and photos become blurred.

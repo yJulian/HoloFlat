@@ -3,6 +3,7 @@
 use crate::backend::{Backend, Job};
 use crate::fixer::{Fixer, Repairer};
 use crate::meeting::{self, MeetingView, Meetings};
+use crate::phone_page::{self, Door};
 use crate::recording::{allowed_file, Session};
 use crate::usb::Cable;
 use anyhow::{Context, Result};
@@ -215,6 +216,8 @@ pub struct App {
     log: Mutex<VecDeque<(SystemTime, String)>>,
     print: AtomicBool,
     pub(crate) meetings: Meetings,
+    /// The recording to which a phone may add photos.
+    pub(crate) door: Mutex<Option<Door>>,
 }
 
 pub(crate) type Shared = Arc<App>;
@@ -288,6 +291,7 @@ impl App {
             log: Mutex::default(),
             print: AtomicBool::new(false),
             meetings: Meetings::default(),
+            door: Mutex::default(),
         });
         let weak = Arc::downgrade(&app);
         std::thread::spawn(move || {
@@ -399,7 +403,7 @@ impl App {
     }
 
     /// Title from the recording itself, so it is known even after a restart.
-    fn title(&self, id: &str) -> String {
+    pub(crate) fn title(&self, id: &str) -> String {
         std::fs::read(self.recording(id).join("session.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
@@ -469,6 +473,10 @@ impl App {
 
     fn recording(&self, id: &str) -> PathBuf {
         recording_folder(&self.data).join(id)
+    }
+
+    pub(crate) fn phone_folder(&self, id: &str) -> PathBuf {
+        crate::phone::folder(&self.recording(id))
     }
 
     pub(crate) fn scan(&self, id: &str) -> PathBuf {
@@ -545,6 +553,7 @@ impl App {
             steps: q.steps,
             correct: true,
             holdout: 0,
+            phone: None,
             note: Arc::new({
                 let app = self.clone();
                 move |t| app.note(t)
@@ -843,6 +852,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/meetings/join", post(meeting::join))
         .route("/api/meetings/scan", get(meeting::scan))
         .route("/api/meetings/live", get(meeting::live))
+        .merge(phone_page::router(app.clone()))
         .with_state(app)
 }
 

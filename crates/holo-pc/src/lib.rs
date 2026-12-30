@@ -10,6 +10,8 @@ pub mod floor;
 pub mod lan;
 pub mod lod;
 pub mod meeting;
+pub mod phone;
+pub mod phone_page;
 pub mod photos;
 pub mod prepare;
 pub mod raw;
@@ -111,12 +113,16 @@ pub fn process_with(backend: &dyn Backend, job: &Job, fixer: Option<&dyn Repaire
         prepare::run(&mut rec, job)?;
     }
     let (walkable, spawn) = floor::walkable(&rec, 0.25);
-    let unseen = rec.hold_out(job.holdout);
+    let (unseen, unseen_phone) = (rec.hold_out(job.holdout), rec.hold_out_phone(job.holdout));
     let measure = |rec: &Recording, what: &str, splats: &[Splat]| -> Result<()> {
         if !unseen.is_empty() {
             (job.progress)(1.0, "Comparing with unseen photos");
             let db = score::score(splats, rec, &unseen)?;
             (job.note)(&format!("{what}, {} splats: {db:.2} dB on {} unseen photos", splats.len(), unseen.len()));
+        }
+        if !unseen_phone.is_empty() {
+            let db = score::score(splats, rec, &unseen_phone)?;
+            (job.note)(&format!("{what}: {db:.2} dB on {} unseen photos from the phone", unseen_phone.len()));
         }
         Ok(())
     };

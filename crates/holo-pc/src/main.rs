@@ -88,6 +88,10 @@ enum Cmd {
         /// Keep every n-th photo out of the computation and measure how well the scan shows it
         #[arg(long, default_value_t = 0)]
         holdout: usize,
+        /// Folder with JPEG photos from a phone that show the same room, instead of those that were added to the recording.
+        /// An empty one leaves them out
+        #[arg(long, conflicts_with = "raw")]
+        photos: Option<PathBuf>,
         /// Use positions and colours exactly as recorded and keep the haze, to compare
         #[arg(long)]
         raw: bool,
@@ -168,7 +172,7 @@ fn main() -> Result<()> {
             serve(backend::load(cli.backends.as_deref())?, data, bind, port, quality)
         }
         Cmd::View { file, data, viewer, godot } => holo_pc::view(file.as_deref(), &data, &viewer, &godot),
-        Cmd::Process { recording, output, backend, max_splats, steps, holdout, raw, fixer } => {
+        Cmd::Process { recording, output, backend, max_splats, steps, holdout, photos, raw, fixer } => {
             let fixer = fixer.then(Fixer::default);
             if let Some(f) = &fixer {
                 f.check().context("NVIDIA Fixer cannot be used")?;
@@ -182,6 +186,7 @@ fn main() -> Result<()> {
                 steps,
                 correct: !raw,
                 holdout,
+                phone: photos,
                 progress: console::progress(),
                 note: console::notes(),
                 cancel: console::cancel_when_stopped()?,

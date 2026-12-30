@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [features]
 default = ["ui"]
 # The window. Without it, only the commands remain and no graphical libraries are needed.
-ui = ["dep:chrono", "dep:eframe", "dep:rfd", "dep:windows-sys"]
+ui = ["dep:chrono", "dep:eframe", "dep:qrcodegen", "dep:rfd", "dep:windows-sys"]
 
 [dependencies]
 holo-format = { path = "../holo-format" }
@@ -28,6 +28,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"], opti
 clap = { version = "4", features = ["derive", "env"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"], optional = true }
 getrandom = "0.3"
+qrcodegen = { version = "1.8", optional = true }
 rfd = { version = "0.18", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

@@ -261,6 +261,7 @@ mod tests {
             steps: 0,
             correct: true,
             holdout: 0,
+            phone: None,
             progress: Arc::new(|_, _| {}),
             note: Arc::new(|_| {}),
             cancel: Default::default(),

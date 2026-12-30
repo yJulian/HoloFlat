@@ -1,6 +1,7 @@
 //! `.holoraw`: recordings in a single file, to compute them on another PC. A plain ZIP that holds the folders of the
 //! recordings as they lie in the data folder, so any other program can open and make one as well.
 
+use crate::phone;
 use crate::recording::{allowed_file, Recording, Session};
 use crate::server::{is_id, random_hex, recording_folder, MAX_UPLOAD};
 use anyhow::{ensure, Context, Result};
@@ -20,6 +21,8 @@ pub struct RecordingInfo {
     pub id: String,
     pub title: String,
     pub photos: usize,
+    /// Those that a phone added.
+    pub phone: usize,
     pub bytes: u64,
     pub received: SystemTime,
 }
@@ -30,7 +33,7 @@ const LAST: &str = "frames.jsonl";
 /// Names and sizes in the order in which they are sent: the last one completes the recording.
 fn files(dir: &Path) -> Result<Vec<(String, u64)>> {
     let mut list = vec![];
-    for sub in ["", "images/", "depth/"] {
+    for sub in ["", "images/", "depth/", "phone/"] {
         let Ok(entries) = std::fs::read_dir(dir.join(sub)) else { continue };
         for e in entries {
             let e = e?;
@@ -62,6 +65,7 @@ fn describe(dir: &Path) -> Result<RecordingInfo> {
         id: dir.file_name().unwrap_or_default().to_string_lossy().into(),
         title: if session.title.trim().is_empty() { "Untitled".into() } else { session.title },
         photos: files.iter().filter(|f| f.0.starts_with("images/")).count(),
+        phone: files.iter().filter(|f| f.0.starts_with("phone/")).count(),
         bytes: files.iter().map(|f| f.1).sum(),
         received,
     })
@@ -152,8 +156,10 @@ pub fn export(data: &Path, ids: &[String], output: &Path, watch: Watch) -> Resul
 pub struct Imported {
     /// Ids of the new recordings.
     pub added: Vec<String>,
-    /// These were here before and stay as they are.
+    /// These were here before and stay as they are, except for photos from a phone.
     pub known: usize,
+    /// Photos from a phone that were new for them.
+    pub phone: usize,
     /// What is wrong with the others.
     pub broken: Vec<String>,
 }
@@ -163,6 +169,9 @@ impl std::fmt::Display for Imported {
         write!(f, "{} imported", count(self.added.len()))?;
         if self.known > 0 {
             write!(f, ", {} already here", self.known)?;
+        }
+        if self.phone > 0 {
+            write!(f, ", {} new photos from a phone", self.phone)?;
         }
         if !self.broken.is_empty() {
             write!(f, ", {} unusable ({})", self.broken.len(), self.broken.join("; "))?;
@@ -205,15 +214,26 @@ pub fn import(data: &Path, input: &Path, watch: Watch) -> Result<Imported> {
         let target = folder.join(&id);
         if target.exists() {
             result.known += 1;
-            for (i, _) in entries {
-                meter.add(zip.by_index_raw(i)?.size())?;
+            for (i, name) in entries {
+                let size = zip.by_index_raw(i)?.size();
+                if name.starts_with("phone/") {
+                    let mut bytes = vec![];
+                    let read = zip.by_index(i).map(|e| e.take(MAX_UPLOAD as u64 + 1).read_to_end(&mut bytes));
+                    let usable = matches!(read, Ok(Ok(n)) if n <= MAX_UPLOAD) && phone::check(&bytes).is_ok();
+                    let added = if usable { phone::add(&phone::folder(&target), &bytes) } else { Ok(false) };
+                    match added {
+                        Ok(new) => result.phone += new as usize,
+                        Err(e) => result.broken.push(format!("{id}/{name}: {e:#}")),
+                    }
+                }
+                meter.add(size)?;
             }
             continue;
         }
         // Under another name first, so half a recording never shows up.
         let tmp = folder.join(format!("import-{}", random_hex(8)?));
         let unpack = || -> Result<Option<String>> {
-            for sub in ["images", "depth"] {
+            for sub in ["images", "depth", "phone"] {
                 std::fs::create_dir_all(tmp.join(sub))?;
             }
             let mut received = None;
@@ -286,6 +306,34 @@ mod tests {
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn photos_from_a_phone_travel_along_and_reach_a_recording_that_is_there_already() {
+        let t = Temp::new("phone");
+        let (here, there, file) = (t.0.join("here"), t.0.join("there"), t.0.join("a.holoraw"));
+        let dir = here.join("recordings").join(A);
+        crate::demo::write(&dir, 2).unwrap();
+        let photo = |light: u8| {
+            let mut data = vec![];
+            let img = image::RgbImage::from_pixel(640, 480, image::Rgb([light; 3]));
+            image::codecs::jpeg::JpegEncoder::new(&mut data).encode_image(&img).unwrap();
+            data
+        };
+        let send = || {
+            export(&here, &[A.to_string()], &file, &|_| true).unwrap();
+            import(&there, &file, &|_| true).unwrap()
+        };
+        assert!(phone::add(&dir.join("phone"), &photo(10)).unwrap());
+        assert_eq!((list(&here)[0].photos, list(&here)[0].phone), (2, 1));
+        assert_eq!((send().added.len(), list(&there)[0].phone), (1, 1));
+
+        assert!(!phone::add(&dir.join("phone"), &photo(10)).unwrap(), "the same photo");
+        assert!(phone::add(&dir.join("phone"), &photo(200)).unwrap());
+        std::fs::write(dir.join("phone/broken.jpg"), "x").unwrap();
+        let again = send();
+        assert_eq!((again.known, again.phone, again.broken.len()), (1, 1, 0));
+        assert_eq!(names(&there.join("recordings").join(A).join("phone")), ["0001.jpg", "0002.jpg"]);
     }
 
     #[test]

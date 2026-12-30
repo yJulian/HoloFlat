@@ -33,6 +33,7 @@ fn job(rec: &Path, work: PathBuf) -> Job {
         steps: 10,
         correct: true,
         holdout: 0,
+        phone: None,
         note: Arc::new(|_| {}),
         progress: Arc::new(|_, _| {}),
         cancel: Default::default(),
@@ -494,6 +495,7 @@ fn repaired_views_only_help_with_the_last_steps() {
         let j = Job {
             max_splats,
             holdout: 8,
+            phone: None,
             cancel: line.cancel.clone(),
             note: Arc::new(move |t| n.lock().unwrap().push(t.to_string())),
             ..job(&rec, t.0.join("work"))
@@ -719,4 +721,62 @@ async fn server_takes_a_recording_computes_it_and_streams_the_scan() {
     let (st, part) = call(&r, "GET", &uri, "secret", Some("bytes=100-199"), vec![]).await;
     assert_eq!(st, StatusCode::PARTIAL_CONTENT);
     assert_eq!(part, all[100..200]);
+}
+
+fn jpeg(w: u32, h: u32, light: u8) -> Vec<u8> {
+    let mut data = vec![];
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb([light; 3]));
+    image::codecs::jpeg::JpegEncoder::new(&mut data).encode_image(&img).unwrap();
+    data
+}
+
+#[tokio::test]
+async fn phone_adds_photos_to_one_recording_while_the_code_is_shown() {
+    let t = Temp::new("phone-page");
+    let (id, other) = ("0123456789abcdef", "fedcba9876543210");
+    let recordings = t.0.join("recordings");
+    holo_pc::demo::write(&recordings.join(id), 2).unwrap();
+    holo_pc::demo::write(&recordings.join(other), 2).unwrap();
+    let app = App::start(t.0.clone(), "secret".into(), vec![Arc::new(Preview)]).unwrap();
+    let r = router(app.clone());
+    let send = |key: &str, body: Vec<u8>| {
+        let (r, key) = (r.clone(), key.to_string());
+        async move { call(&r, "POST", "/api/phone", &key, None, body).await.0 }
+    };
+    let there = |id: &str| holo_pc::phone::files(&recordings.join(id).join("phone")).len();
+
+    let (status, page) = call(&r, "GET", "/phone", "", None, vec![]).await;
+    let page = String::from_utf8(page).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(!page.contains("http://") && !page.contains("https://"), "nothing from the internet");
+
+    // Without a code on the screen nobody gets in, not even with an empty key or that of the headset.
+    for key in ["", "secret", "x"] {
+        assert_eq!(send(key, jpeg(640, 480, 1)).await, StatusCode::UNAUTHORIZED);
+    }
+    let door = app.open_door(id).unwrap();
+    for key in ["", "secret"] {
+        assert_eq!(send(key, jpeg(640, 480, 1)).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(send(&door.key, jpeg(640, 480, 1)).await, StatusCode::CREATED);
+    assert_eq!(send(&door.key, jpeg(640, 480, 1)).await, StatusCode::OK, "sent again after a lost answer");
+    assert_eq!(send(&door.key, jpeg(4000, 3000, 9)).await, StatusCode::CREATED, "larger than the usual limit of a request");
+    assert_eq!(send(&door.key, b"<html>".to_vec()).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(send(&door.key, jpeg(200, 200, 1)).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!((there(id), there(other), app.door().unwrap().received), (2, 0, 2));
+    let about = call(&r, "GET", "/api/phone", &door.key, None, vec![]).await.1;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&about).unwrap()["photos"], 2);
+
+    // The key is good for nothing else.
+    for uri in ["/api/scans", "/api/backends", "/api/recordings/0123456789abcdef/files"] {
+        assert_eq!(call(&r, "GET", uri, &door.key, None, vec![]).await.0, StatusCode::UNAUTHORIZED);
+    }
+    let next = app.open_door(other).unwrap();
+    assert_eq!(send(&door.key, jpeg(640, 480, 2)).await, StatusCode::UNAUTHORIZED, "the code of another recording");
+    assert_eq!(send(&next.key, jpeg(640, 480, 2)).await, StatusCode::CREATED);
+    app.close_door();
+    assert_eq!(send(&next.key, jpeg(640, 480, 3)).await, StatusCode::UNAUTHORIZED, "after the code is closed");
+    app.remove_phone_photos(id).unwrap();
+    assert_eq!((there(id), there(other)), (0, 1));
+    assert!(app.open_door("../../etc").is_err());
 }

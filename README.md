@@ -420,6 +420,8 @@ server has a proxy already, leave out the service `proxy` and send the domain to
 
 ## Phone app
 
+**Beta.** It works, but much will still change. What is known and what is missing is in [docs/PHONE.md](docs/PHONE.md).
+
 The app for Android phones (Android 8 or newer) records rooms, sends them to the PC or a server and shows scans. Everybody can
 look at scans. Recording needs a phone with [ARCore](https://developers.google.com/ar/devices), which Google provides as
 "Google Play Services for AR". The app offers to install it.

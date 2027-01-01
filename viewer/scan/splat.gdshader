@@ -3,8 +3,9 @@ shader_type spatial;
 // Compatibility renderer does that; the other Godot renderers blend linearly.
 render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, skip_vertex_transform, shadows_disabled, ambient_light_disabled, fog_disabled;
 
-uniform highp sampler2D order_tex : filter_nearest;
+uniform highp sampler2D order_tex : filter_nearest;    // the bytes of a number, lowest first
 uniform highp sampler2D position_tex : filter_nearest; // xyz, opacity
+uniform highp sampler2D rest_tex : filter_nearest;     // added to it, as each of them has only 16 bits
 uniform highp sampler2D rotation_tex : filter_nearest; // quaternion xyzw
 uniform highp sampler2D scale_tex : filter_nearest;    // standard deviations
 uniform highp sampler2D color_tex : filter_nearest;
@@ -34,9 +35,10 @@ mat3 to_mat(vec4 q) {
 
 void vertex() {
 	int w = textureSize(position_tex, 0).x;
-	int id = int(texelFetch(order_tex, texel(INSTANCE_ID, w), 0).r + 0.5);
+	ivec3 bytes = ivec3(texelFetch(order_tex, texel(INSTANCE_ID, w), 0).rgb * 255.0 + 0.5);
+	int id = bytes.r | bytes.g << 8 | bytes.b << 16;
 	ivec2 at = texel(id, w);
-	vec4 center = texelFetch(position_tex, at, 0);
+	vec4 center = texelFetch(position_tex, at, 0) + texelFetch(rest_tex, at, 0);
 	vec3 v = (MODELVIEW_MATRIX * vec4(center.xyz, 1.0)).xyz;
 	vec4 clip = PROJECTION_MATRIX * vec4(v, 1.0);
 	POSITION = vec4(0.0, 0.0, 2.0, 1.0); // outside: culled

@@ -8,7 +8,8 @@
 #
 # A device only takes an update that was signed with the same key as the app it has. So give the key of the app:
 # QUEST_KEYSTORE is the content of the file in base64, with the user "androiddebugkey" and the password in
-# QUEST_KEYSTORE_PASSWORD. Without them a new key is made for this one build, good enough to try it.
+# QUEST_KEYSTORE_PASSWORD. Without them, a PC makes a key once and keeps it in ~/.android/holoflat.keystore, so that the next
+# build can update an app and its recordings stay. On GitHub that key is new each time, good enough to try it.
 #
 # With an app.json from `holo-meet new-key` the app gets into that meeting server, and no other app does. The result is then
 # called HoloFlat-Quest-with-key.apk. Do not publish it: whoever has this app has the key.
@@ -79,11 +80,16 @@ try {
         [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:QUEST_KEYSTORE))
         if ($env:QUEST_KEYSTORE_PASSWORD) { $env:GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD = $env:QUEST_KEYSTORE_PASSWORD }
     } else {
-        Write-Host 'No key given: this app cannot update one that is on a device already'
-        Invoke-Checked 'making a key' {
-            & "$env:JAVA_HOME/bin/keytool" -genkeypair -keystore $key -storepass android -keypass android -alias androiddebugkey `
-                -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=HoloFlat test' | Out-Host
+        $own = $env:CI ? $key : "$HOME/.android/holoflat.keystore"
+        if (-not (Test-Path $own)) {
+            Write-Host 'A new key: this app cannot update one that is on a device already'
+            New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
+            Invoke-Checked 'making a key' {
+                & "$env:JAVA_HOME/bin/keytool" -genkeypair -keystore $own -storepass android -keypass android -alias androiddebugkey `
+                    -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=HoloFlat test' | Out-Host
+            }
         }
+        if ($own -ne $key) { Copy-Item $own $key }
     }
     Invoke-Checked 'import' { & $godot --headless --path $project --import | Out-Null }
     Invoke-Checked 'export' { & $godot --headless --path $project --install-android-build-template --export-debug $For $apk | Out-Host }

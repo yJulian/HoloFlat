@@ -448,7 +448,9 @@ filling is the limit, only smaller quads, foveation and resolution help.
       looking at a scan. That found a buffer that ARCore makes anew at each access (all lines of a photo were the same), pictures of
       another size than the lens values say, and a camera picture that was upside down
 - [x] The axes of the photos agree with COLMAP. Positions in the emulator are useless, as its sensors and pictures do not fit together
-- [ ] On a real phone: tracking, depth maps, sharpness of the photos, how touch feels, frame rate, a whole scan
+- [x] On a Galaxy S26 it starts. Its graphics card has no textures with 32 bits, and Godot makes 16 of them without an error, so
+      splats would have been a few loose spots. `splat_cloud.gd` does without them now
+- [ ] The app for phones stays a beta for now, see [PHONE.md](PHONE.md). On a real phone: tracking, depth maps, sharpness of the photos, how touch feels, frame rate, a whole scan
 - [ ] The image for the server was never built here (no podman on this PC). GitHub does it. It is for x86-64 only
 
 The emulator: version 35.4.9 (`emulator-windows_x64-13025442.zip`) with the image of Android 12 works. Newer images call the

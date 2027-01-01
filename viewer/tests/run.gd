@@ -17,6 +17,7 @@ func check(ok: bool, what: String) -> void:
 
 
 func _run() -> void:
+	splat_textures()
 	await depth_conversion()
 	dropped_files()
 	desktop_settings()
@@ -44,6 +45,32 @@ func _run() -> void:
 		var file := HoloFile.load_file(path, 1000)
 		check(file.error == "" and file.positions.size() > 0, "scan readable " + file.error)
 	quit(int(failed))
+
+
+## Phones make 16 bits of every texture with 32, so the numbers and places of splats have to survive that.
+func splat_textures() -> void:
+	var file := HoloFile.new()
+	var n := 70000
+	for i in n:
+		var p := Vector3(sin(i) * 20.0, cos(i * 0.7) * 3.0, i * 0.0003 - 9.0)
+		file.positions.push_back(p)
+		file.position_data.append_array([p.x, p.y, p.z, 0.5])
+		file.rotation_data.append_array([0.0, 0.0, 0.0, 1.0])
+		file.scale_data.append_array([0.01, 0.02, 0.03, 0.0])
+		file.color_data.append_array([1, 2, 3, 255])
+	var cloud := SplatCloud.new()
+	cloud.prepare(file)
+	check(cloud._images.values().all(func(i: Image) -> bool: return i.get_format() in [Image.FORMAT_RGBAH, Image.FORMAT_RGBA8]),
+			"splats need no texture with 32 bits")
+	var worst := 0.0
+	for i: int in [0, 2049, 65535, n - 1]:
+		var at := Vector2i(i % SplatCloud.WIDTH, i / SplatCloud.WIDTH)
+		var c: Color = cloud._images.position_tex.get_pixelv(at) + cloud._images.rest_tex.get_pixelv(at)
+		worst = maxf(worst, Vector3(c.r, c.g, c.b).distance_to(file.positions[i]))
+		var o: Color = cloud._images.order_tex.get_pixelv(at)
+		check(o.r8 | o.g8 << 8 | o.b8 << 16 == i, "the number of splat %d is right" % i)
+	check(worst < 0.00001, "and so are the places, %.7f m off" % worst)
+	cloud.free()
 
 
 ## A wall 2 m in front of a turned, tilted sensor with an off-centre field of view.

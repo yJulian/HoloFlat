@@ -24,16 +24,19 @@ func prepare(file: HoloFile) -> void:
 	_positions = file.positions
 	var n := _positions.size()
 	_height = ceili(float(n) / WIDTH)
-	var order := PackedFloat32Array()
+	var order := PackedInt32Array()
 	order.resize(n)
 	for i in n:
 		order[i] = i
+	# Nothing with 32 bits: on phones such as the Galaxy S26 Godot makes 16 bits of them by itself.
+	var position_image := _half(file.position_data)
 	_images = {
-		"position_tex": _image(file.position_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
-		"rotation_tex": _image(file.rotation_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
-		"scale_tex": _image(file.scale_data.to_byte_array(), Image.FORMAT_RGBAF, 16),
+		"position_tex": position_image,
+		"rest_tex": _half(_rest(file.position_data, position_image)),
+		"rotation_tex": _half(file.rotation_data),
+		"scale_tex": _half(file.scale_data),
 		"color_tex": _image(file.color_data, Image.FORMAT_RGBA8, 4),
-		"order_tex": _image(order.to_byte_array(), Image.FORMAT_RF, 4),
+		"order_tex": _image(order.to_byte_array(), Image.FORMAT_RGBA8, 4),
 	}
 	# New instances have an all-zero transform, which would collapse every splat.
 	_transforms = PackedFloat32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
@@ -78,6 +81,22 @@ func _image(data: PackedByteArray, format: Image.Format, stride: int) -> Image:
 	return Image.create_from_data(WIDTH, _height, false, format, data)
 
 
+func _half(data: PackedFloat32Array) -> Image:
+	var image := _image(data.to_byte_array(), Image.FORMAT_RGBAF, 16)
+	image.convert(Image.FORMAT_RGBAH)
+	return image
+
+
+## What 16 bits leave out, which would be millimetres a few metres away.
+static func _rest(data: PackedFloat32Array, half: Image) -> PackedFloat32Array:
+	var back: Image = half.duplicate()
+	back.convert(Image.FORMAT_RGBAF)
+	var rest := back.get_data().to_float32_array()
+	for i in data.size():
+		rest[i] = data[i] - rest[i]
+	return rest
+
+
 ## The order depends on the distance to the eye, not on the view direction. Turning the
 ## head therefore never needs a new sort, only walking does.
 func update_order(eye_global: Vector3) -> void:
@@ -106,11 +125,11 @@ func _sort(eye: Vector3) -> void:
 	for i in n:
 		keys[i] = (int(eye.distance_squared_to(_positions[i]) * 65536.0) << 24) | i
 	keys.sort()
-	var order := PackedFloat32Array()
+	var order := PackedInt32Array()
 	order.resize(WIDTH * _height)
 	for i in n:
 		order[n - 1 - i] = keys[i] & 0xffffff
-	_result = Image.create_from_data(WIDTH, _height, false, Image.FORMAT_RF, order.to_byte_array())
+	_result = Image.create_from_data(WIDTH, _height, false, Image.FORMAT_RGBA8, order.to_byte_array())
 	last_sort_ms = (Time.get_ticks_usec() - t) / 1000.0
 
 

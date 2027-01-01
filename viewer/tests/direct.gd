@@ -102,9 +102,9 @@ func _ready() -> void:
 	await click("Over the internet")
 	if not keyed:
 		await type_server(password)
-	await until(func() -> bool: return main.meeting != null and main.meeting.people == 1)
-	check(main.meeting != null and main.meeting.code.length() == (4 if keyed else 9), "the meeting is open")
-	var code: String = main.meeting.code
+	await until(func() -> bool: return main.meetings.meeting != null and main.meetings.meeting.people == 1)
+	check(main.meetings.meeting != null and main.meetings.meeting.code.length() == (4 if keyed else 9), "the meeting is open")
+	var code: String = main.meetings.meeting.code
 	await wait(0.2)
 	check(find_text("Code  " + Meeting.readable(code)) != null, "and shows its code: " + Meeting.readable(code))
 	await shot("direct_open")
@@ -130,7 +130,7 @@ func _ready() -> void:
 	guest.fetched.connect(func(p: String) -> void: got[0] = p)
 	guest.progress.connect(func(_t: String, f: float) -> void: steps.push_back(f))
 	guest.knock(at, code, ada)
-	await until(func() -> bool: return not main.meeting.knocking.is_empty())
+	await until(func() -> bool: return not main.meetings.meeting.knocking.is_empty())
 	check(steps.is_empty(), "nothing happens while waiting at the door")
 	await click("Let in")
 	var start := Time.get_ticks_msec()
@@ -142,13 +142,13 @@ func _ready() -> void:
 	var place := guest.hand_over()
 	guest.queue_free()
 	await wait(0.5)
-	check(main.meeting.people == 2, "the others do not notice the way into the room")
+	check(main.meetings.meeting.people == 2, "the others do not notice the way into the room")
 	guest = person(relay)
 	var alone: Transform3D = main.camera.global_transform
 	head = Transform3D(alone.basis.rotated(Vector3.UP, PI), alone * Vector3(0.1, -0.05, -1.3))
 	guest.back(JSON.parse_string(JSON.stringify(place)), ada, func() -> Transform3D: return head, file)
-	await until(func() -> bool: return main.meeting._eggs.size() == 1 and main.meeting._eggs.values()[0].visible)
-	var egg: Egg = main.meeting._eggs.values()[0]
+	await until(func() -> bool: return main.meetings.meeting._eggs.size() == 1 and main.meetings.meeting._eggs.values()[0].visible)
+	var egg: Egg = main.meetings.meeting._eggs.values()[0]
 	await wait(0.5)
 	check(egg.is_visible_in_tree() and egg.global_position.distance_to(head.origin) < 0.01, "the egg is where the other head is")
 	check(egg.title == "Ada" and egg.color.is_equal_approx(ada.color), "with name and colour")
@@ -166,7 +166,7 @@ func _ready() -> void:
 	got[0] = ""
 	third.fetched.connect(func(p: String) -> void: got[0] = p)
 	third.knock(at, code, { "name": "Bo", "color": Color("7bd86b") })
-	await until(func() -> bool: return not main.meeting.knocking.is_empty())
+	await until(func() -> bool: return not main.meetings.meeting.knocking.is_empty())
 	await click("Let in")
 	await until(func() -> bool: return got[0] != "")
 	check(got[0] == file, "whoever has the scan does not load it again")
@@ -176,13 +176,13 @@ func _ready() -> void:
 	# Interruptions.
 	guest._socket.close()
 	await wait(3.0)
-	check(guest._socket.get_ready_state() == WebSocketPeer.STATE_OPEN and main.meeting.missing().is_empty(), "without the server for a moment, all goes on")
+	check(guest._socket.get_ready_state() == WebSocketPeer.STATE_OPEN and main.meetings.meeting.missing().is_empty(), "without the server for a moment, all goes on")
 	guest._peers[1].link.close()
 	await until(func() -> bool: return not guest._peers[1].is_on())
 	start = Time.get_ticks_msec()
-	while Time.get_ticks_msec() - start < 40000 and not (guest._peers[1].is_on() and main.meeting.missing().is_empty()):
+	while Time.get_ticks_msec() - start < 40000 and not (guest._peers[1].is_on() and main.meetings.meeting.missing().is_empty()):
 		await get_tree().process_frame
-	check(guest._peers[1].is_on() and main.meeting.missing().is_empty(), "a broken connection is made again, after %.1f s" % ((Time.get_ticks_msec() - start) / 1000.0))
+	check(guest._peers[1].is_on() and main.meetings.meeting.missing().is_empty(), "a broken connection is made again, after %.1f s" % ((Time.get_ticks_msec() - start) / 1000.0))
 
 	# The host goes, the others stay. Then the app comes back as a guest.
 	main.scan_menu()
@@ -192,7 +192,7 @@ func _ready() -> void:
 	await click("Leave the meeting")
 	await until(func() -> bool: return guest.people == 2)
 	check(guest.people == 2 and guest.missing().is_empty(), "the others can stay without the host")
-	main.join_page()
+	main.meetings.join_page()
 	await type(code)
 	await shot("direct_join")
 	await click("Join")
@@ -202,15 +202,15 @@ func _ready() -> void:
 	if not guest.knocking.is_empty():
 		guest.answer(guest.knocking[0], true)
 	# Bo is still at the point where the scan is fetched and has none to give.
-	await until(func() -> bool: return main.meeting != null and main.meeting.people == 3 and main.meeting.missing().is_empty())
-	check(main.meeting != null and main.meeting.people == 3 and not main.ui.is_open(), "the app comes in as a guest and stands in the scan, whoever has it")
+	await until(func() -> bool: return main.meetings.meeting != null and main.meetings.meeting.people == 3 and main.meetings.meeting.missing().is_empty())
+	check(main.meetings.meeting != null and main.meetings.meeting.people == 3 and not main.ui.is_open(), "the app comes in as a guest and stands in the scan, whoever has it")
 	third.leave()
-	await until(func() -> bool: return main.meeting.people == 2)
-	check(main.meeting._eggs.size() == 1, "whoever leaves is gone")
-	main.leave_meeting()
+	await until(func() -> bool: return main.meetings.meeting.people == 2)
+	check(main.meetings.meeting._eggs.size() == 1, "whoever leaves is gone")
+	main.meetings.leave()
 	guest.leave()
 	await wait(0.5)
-	main.join_page()
+	main.meetings.join_page()
 	await type("0".repeat(code.length()))
 	await click("Join")
 	await until(func() -> bool: return find_text("Not joined") != null)

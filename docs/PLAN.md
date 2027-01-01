@@ -435,7 +435,9 @@ filling is the limit, only smaller quads, foveation and resolution help.
 
 - [x] Order: `viewer` is sorted into `scan`, `record`, `headset`, `phone`, `desktop`, `meet` and `shared`, the server into
       `crates/holo-pc/src/server`. `android` holds the libraries of both apps. `recorder.gd` is what both ways to record share,
-      `headset_recorder.gd` and `phone_recorder.gd` are the rest. `main.gd` is still large
+      `headset_recorder.gd` and `phone_recorder.gd` are the rest. `main.gd` was split:
+      `meet/meeting_pages.gd`, `shared/pc_pages.gd` and `record/recording_pages.gd` have the pages for these, and what they share
+      stays in `main.gd`
 - [x] `serve --users`: each person has an `App` and a folder of their own, and a request gets the one that belongs to its key
       (`people.rs`). Codes with 12 digits work once; only hashes are stored (`access.rs`). One worker for all, by turns
 - [x] A review found 10 things, all fixed: among them wrong codes of one address that locked out everybody, a limit of space that

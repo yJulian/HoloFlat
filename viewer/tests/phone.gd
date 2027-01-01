@@ -53,10 +53,10 @@ func lens_of_turned_pictures() -> void:
 
 
 func pages() -> void:
-	for page: Array in [["home", main.main_menu], ["scans", main.scans_page], ["recordings", main.recordings_page], ["meet", main.meet_page],
-			["settings", main.settings_page], ["guide", main.guide_page], ["code", main.code_page.bind(func() -> void: pass)],
-			["server", main.server_address_page.bind(func() -> void: pass)], ["join", main.join_page],
-			["no_pc", main.no_pc_page.bind(func() -> void: pass, func() -> void: pass)]]:
+	for page: Array in [["home", main.main_menu], ["scans", main.scans_page], ["recordings", main.recording.recordings_page], ["meet", main.meetings.meet_page],
+			["settings", main.settings_page], ["guide", main.recording.guide_page], ["code", main.pc.code_page.bind(func() -> void: pass)],
+			["server", main.pc.server_address_page.bind(func() -> void: pass)], ["join", main.meetings.join_page],
+			["no_pc", main.pc.no_pc_page.bind(func() -> void: pass, func() -> void: pass)]]:
 		page[1].call()
 		await wait(0.3)
 		check(main.ui.is_open() and fits(), "page %s fits" % page[0])
@@ -77,7 +77,7 @@ func recording() -> void:
 	var r: PhoneRecorder = main.recorder
 	r._plugin = fake
 	fake.recorder = r
-	main._record(false)
+	main.recording.record(false)
 	check(r.running and not main.ui.is_open(), "the recording runs")
 	await wait(0.5)
 	check(r.images == 0 and main.phone.hud._hint.text.contains("floor"), "it looks for the floor first: " + main.phone.hud._hint.text)
@@ -111,7 +111,7 @@ func recording() -> void:
 	check(r.images > 15 and r.depths > 10, "%d photos and %d depth maps" % [r.images, r.depths])
 	check(r.coverage.cells() > 50, "the walls have %d cells, %d%% finished" % [r.coverage.cells(), int(r.coverage.share() * 100)])
 	check(absf(main.camera.position.y + GROUND) < 0.01, "the floor is at 0")
-	main._finish_now()
+	main.recording.finish_now()
 	await until(func() -> bool: return main.ui.is_open() and find_text("Recording finished") != null)
 	await wait(0.3)
 	await shot("finished")
@@ -138,7 +138,7 @@ func recording() -> void:
 	if OS.has_environment("KEEP"):
 		print("recording: ", ProjectSettings.globalize_path(r.folder))
 	else:
-		main.delete_recording(r.folder)
+		main.recording.delete_recording(r.folder)
 
 
 func scan() -> void:

@@ -421,6 +421,8 @@ func _exchange() -> bool:
 	add_child(next)
 	next.setup(file)
 	while not next.has_order:
+		if detail:
+			next.budget = detail.wanted_splats()
 		next.update_order(camera.global_position)
 		await get_tree().process_frame
 	if _loading or cloud != old:
@@ -520,7 +522,8 @@ func detail_page() -> void:
 
 func _show_settings(back := Callable()) -> int:
 	return ui.show_settings(choices.of("headset_splats"), choices.of("follow_floor"), _about_detail(), _choose_splats,
-			Callable() if phone else func(on: bool) -> void: choices.put("follow_floor", on), back)
+			Callable() if phone else func(on: bool) -> void: choices.put("follow_floor", on), back,
+			choices.of("headset_fps"), Callable() if phone else func(fps: int) -> void: choices.put("headset_fps", fps))
 
 
 ## Automatic starts afresh each time it is chosen. Perhaps something else slowed the headset down the last time.
@@ -535,6 +538,10 @@ func _about_detail() -> String:
 		return ""
 	if _changing:
 		return "The scan gets other splats, one moment"
+	if cloud.version.name == "by distance":
+		if cloud.is_finest:
+			return "Full detail everywhere, with %s splats" % QuestUi.with_commas(cloud.shown)
+		return "Here, full detail up to %s m around you and less further away, with %s splats" % [String.num(cloud.reach, 1), QuestUi.with_commas(cloud.shown)]
 	return "%s of the %s splats of this scan are shown" % [QuestUi.with_commas(roundi(cloud.version.count * cloud.version.share)),
 			QuestUi.with_commas(int(cloud.manifest.splat_count))]
 
@@ -654,6 +661,8 @@ func turn(angle: float) -> void:
 
 func _process(delta: float) -> void:
 	if cloud and cloud.visible:
+		if detail:
+			cloud.budget = detail.wanted_splats()
 		cloud.update_order(camera.global_position)
 	if in_vr:
 		_hide_boundary(delta)

@@ -306,7 +306,9 @@ In a scan you see your controllers, or your hands with their fingers when you pu
 | Move through a list | Stick | Pinch and pull |
 
 The menu in a scan also leads back to the start and to the settings. "Splats in a scan" there says how many are drawn: 200,000 to
-1,000,000, everything, or "Automatic", which looks for as many as the headset draws without juddering. On stairs the height
+1,000,000, everything, or "Automatic", which looks for as many as the headset draws without juddering. In large scans it shows what is
+near in full and distant things with fewer splats. "What Automatic aims for" below it chooses between more splats (45 pictures per
+second) and a smoother picture (90). On stairs the height
 follows the floor while you walk, which can be switched off. If nobody can stand where you aim, the jump goes to the next
 floor below, so a gallery or the top of the stairs is no trap.
 

@@ -707,26 +707,12 @@ func show_meet(me: Dictionary, colors: Array[Color], choose: Callable, rename: C
 
 ## `splats` is one of Settings.CHOICES.headset_splats and `follows` whether the height follows the floor. `choose` and
 ## `follow` get what the person picks instead. `about` tells what is shown right now, see tell_detail().
-func show_settings(splats: int, follows: bool, about: String, choose: Callable, follow: Callable, back := Callable()) -> int:
-	var grid := GridContainer.new()
-	grid.columns = columns
-	grid.add_theme_constant_override("h_separation", 14)
-	grid.add_theme_constant_override("v_separation", 14)
-	var spots := {} # number -> Button
-	var mark := func(chosen: int) -> void:
-		for n: int in spots:
-			var on := n == chosen
-			_style(spots[n], Color(ACCENT, 0.13) if on else SURFACE, Color(ACCENT, 0.2) if on else SURFACE_HOVER, 40,
-					ACCENT if on else LINE, ACCENT if on else LINE_HOVER)
-			_text_colors(spots[n], ACCENT if on else TEXT)
+## `aim` gets the pictures per second that Automatic wants, `fps` are those now. Without it there is no choice.
+func show_settings(splats: int, follows: bool, about: String, choose: Callable, follow: Callable, back := Callable(), fps := 72, aim := Callable()) -> int:
+	var names := { -1: "Automatic", 0: "Everything", 1_000_000: "1 million" }
 	for n: int in Settings.CHOICES.headset_splats:
-		var b := button({ -1: "Automatic", 0: "Everything", 1_000_000: "1 million" }.get(n, with_commas(n)), func() -> void:
-			mark.call(n)
-			choose.call(n))
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		spots[n] = b
-		grid.add_child(b)
-	mark.call(splats)
+		names[n] = names.get(n, with_commas(n))
+	var grid := _choice(Settings.CHOICES.headset_splats, names, splats, choose)
 	var text := label("", 21, ACCENT)
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
@@ -749,13 +735,42 @@ func show_settings(splats: int, follows: bool, about: String, choose: Callable, 
 		switch.queue_redraw()
 		follow.call(on[0]), 26)
 	walking.visible = follow.is_valid()
-	var column := _column(20, [card, walking])
+	var aims := PanelContainer.new()
+	aims.add_theme_stylebox_override("panel", box(SURFACE, 28, 26, LINE))
+	aims.add_child(_column(18, [_line("What Automatic aims for", 25, TEXT, 600), _choice(Settings.CHOICES.headset_fps,
+			{ 45: "Quality, 45 fps", 72: "Balanced, 72 fps", 90: "Smooth, 90 fps" }, fps, aim)]))
+	aims.visible = aim.is_valid()
+	var column := _column(20, [card, aims, walking])
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	select("settings")
 	_start(SECTIONS.settings, column, back)
 	_detail_text = text
 	tell_detail(about)
 	return page
+
+
+## Buttons for some numbers, of which one is chosen.
+func _choice(numbers: Array, names: Dictionary, chosen: int, choose: Callable) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = columns
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
+	var spots := {} # number -> Button
+	var mark := func(now: int) -> void:
+		for n: int in spots:
+			var on := n == now
+			_style(spots[n], Color(ACCENT, 0.13) if on else SURFACE, Color(ACCENT, 0.2) if on else SURFACE_HOVER, 40,
+					ACCENT if on else LINE, ACCENT if on else LINE_HOVER)
+			_text_colors(spots[n], ACCENT if on else TEXT)
+	for n: int in numbers:
+		var b := button(names[n], func() -> void:
+			mark.call(n)
+			choose.call(n))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		spots[n] = b
+		grid.add_child(b)
+	mark.call(chosen)
+	return grid
 
 
 func tell_detail(about: String) -> void:

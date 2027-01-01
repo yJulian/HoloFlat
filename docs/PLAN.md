@@ -383,6 +383,9 @@ Steps 5 and 6 wait for the measurements of step 2.
 - [x] The choice in the window and in the menu of the scan: automatic, 200,000, 300,000, 500,000, 1 million, everything.
       Automatic holds the frame rate, first with the resolution, then with the level. A number that was too much is tried again
       after 3 calm minutes, and each time four times later
+- On a Quest 3 (2027-01-01) the yard ran at 71 of 72 fps with 200,000 splats, sorting took 43 ms. With all 1,000,000 it was 20 to
+  35 fps and 220 ms, loading 4.3 s. It still looked smooth to the user and sharper, as the headset makes up for turning the head.
+  So the eye does not tell, only the log does
 - [x] Both processes read the setting again when they come to the front, and a change keeps place and meeting
 
 **Step 5: native code** (needed from about 400,000)
@@ -390,8 +393,22 @@ Steps 5 and 6 wait for the measurements of step 2.
       118 ms for sorting; reading 197,000 takes 19 instead of 303 ms. Needs the Android NDK and the Rust target for Android
 - [ ] 128 quads per instance, packed textures, leave out chunks that are out of sight
 
-**Step 6: detail by distance** (only if step 2 shows that the number of splats is the limit, for scans well above the budget)
-- [ ] A level per chunk by distance, chosen in the sort thread, with some slack against flickering and a short fade
+**Step 6: detail by distance** (wanted by the user and built on 2027-01-01, before step 2 was done)
+- [x] Automatic shows scans with levels this way: everything up to some distance (`reach`) from the eyes in full, and half as many
+      splats for each further ring of that width, down to 1/8. Chosen for each splat in the sort thread and not for each chunk, as
+      these are cubes of 2 m. Where two rings meet both are there, and then one fades
+- First with the same reach everywhere, starting with 1 m. On the Quest 3 in the yard it went up to 3 m and back to 1 m again and
+  again, because 3 m were 272,000 splats in one place and 554,000 in another. Up to 230,000 splats gave 69 of 72 fps, 270,000 to
+  355,000 gave 66 to 69 with drops to 52, 400,000 to 550,000 gave 53 to 64. Loading took 7.3 to 7.6 s instead of 0.9 s
+- [x] So Automatic looks for a number of splats now, and `reach` follows from it at each place, from 0.5 m to everything. 10,000
+      samples tell how many are how far away. In the yard 200,000 are met to 0.5%, with 0.8 to 2.4 m
+- [x] The person chooses what Automatic aims for: 45, 72 or 90 fps. 45 is each picture twice on a display with 90 Hz; 48 would fit
+      into none that a Quest can show. What it found out is kept for each of them
+- [x] All levels are loaded at once, 1.9 times as many splats, up to 3 million. Of larger scans the finest levels are left out
+- Numbers that are chosen by hand, scans without levels and the PC stay as they were
+- Likeness to the whole scan at 16 places in the yard: 200,000 splats 29.4 dB (`lite` with as many 24.0), 320,000 31.5, 500,000
+  35.5 (half of all everywhere 34.1)
+- [ ] Measure on the headset where the three aims come to rest, and whether 45 fps are steady
 - [ ] For a jump: choose and sort for the target first, then go there
 
 **Measured:** similarity to the full scan, 16 real camera positions, flat (196,566 splats) and single room (135,002)

@@ -208,7 +208,7 @@ func line_of_sight() -> void:
 			add.call(Vector3(x * 0.1, y * 0.1, -2.0), Vector3(0.06, 0.06, 0.001), 0.9)
 			add.call(Vector3(x * 0.1, y * 0.1, -1.0), Vector3(0.06, 0.06, 0.001), 0.1)
 			add.call(Vector3(x * 0.1, 2.6, -y * 0.1), Vector3(0.06, 0.001, 0.06), 0.9)
-	f.chunks = [[0, f.positions.size(), AABB(Vector3(-1, 0, -2.5), Vector3(2, 2.6, 2.5))]]
+	f.chunks = [[0, f.positions.size(), AABB(Vector3(-1, 0, -2.5), Vector3(2, 2.6, 2.5)), 0]]
 	var eye := Vector3(0.03, 1.6, 0)
 	check(absf(f.distance_along(eye, Vector3.FORWARD) - 2.0) < 0.01, "sight: through the veil to the wall")
 	var slope := Vector3(0.3, 0, -1).normalized()

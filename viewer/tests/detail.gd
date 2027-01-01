@@ -25,6 +25,9 @@ func _run() -> void:
 	fast()
 	disturbed()
 	other_scans()
+	by_distance()
+	rings()
+	places()
 	undone()
 	settings()
 	if OS.get_cmdline_user_args().has("--headset-ui"):
@@ -326,12 +329,84 @@ func other_scans() -> void:
 	check(Automatic.new(LARGE, { "start": "many" }).budget == 250_000, "strange knowledge does no harm")
 
 
+## Scans with levels: Automatic changes how far the levels reach. They can show any number of splats.
+func by_distance() -> void:
+	var a := Automatic.by_distance()
+	check(a.budget == 200_000 and show_for(a, 2, 9_000_000).back() == 2_500_000, "levels: goes on as long as it is smooth")
+	a = Automatic.by_distance()
+	check(show_for(a, 2, 300_000) == [250_000, 320_000, 400_000, 320_000], "to what the headset draws")
+	check(Automatic.by_distance(a.known()).budget == 320_000, "and starts there the next time")
+	check(show_for(Automatic.by_distance(), 3, 30_000).back() == 80_000, "too slow: down to the least")
+	a = Automatic.by_distance()
+	a.least = true
+	check(show_for(a, 5, 30_000) == [], "not if nothing would be gone here")
+	a = Automatic.by_distance()
+	a.enough = true
+	check(show_for(a, 5, 9_000_000) == [], "nothing more if all is there in full already")
+
+
+## Which splats are drawn from where: a row of them every 2 cm, each level as its own.
+func rings() -> void:
+	var c := SplatCloud.new()
+	for level in 4:
+		for part in 5: # 2 m each, like the cubes of a file
+			c._parts.push_back([c._positions.size(), 100, AABB(Vector3(part * 2.0, 0, 0), Vector3(1.98, 0, 0)), level])
+			for i in 100:
+				c._positions.push_back(Vector3(part * 2.0 + i * 0.02, 0, 0))
+	c._last = 3
+	for reach: float in [1.0, 2.5]:
+		var seen := {}
+		for k in c._by_distance(Vector3.ZERO, reach):
+			var i := k & 0xffffff
+			var at := c._positions[i].x
+			var ring := mini(int(at / reach), 3)
+			var level := i / 500
+			seen[Vector2i(roundi(at * 50), level)] = true
+			if absi(level - ring) > 1 or level != ring and absf(at - reach * maxi(level, ring)) > reach * SplatCloud.FADE + SplatCloud.AHEAD + 0.001:
+				check(false, "a splat of level %d at %.2f m" % [level, at])
+				c.free()
+				return
+		var missing := range(500).filter(func(n: int) -> bool: return not seen.has(Vector2i(n, mini(int(n * 0.02 / reach + 0.0001), 3))))
+		check(missing.is_empty(), "rings of %.1f m: each has its level, and none has a hole %s" % [reach, missing.slice(0, 5)])
+	check(c._by_distance(Vector3.ZERO, 20.0).size() == 500 and c._finest, "with a large reach all is there in full, and only once")
+	c.free()
+
+
+## How far the finest level reaches where much is around, and where there is little. `n` splats in a room of 20 m, half of them
+## in one corner of 2 m.
+func places() -> void:
+	var n := 80_000
+	var c := SplatCloud.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	c._last = 3
+	for level in 4:
+		for size: float in [2.0, 20.0]:
+			c._parts.push_back([c._positions.size(), n / 2 >> level, AABB(Vector3.ZERO, Vector3(size, 2, size)), level])
+			for i in n / 2 >> level:
+				c._positions.push_back(Vector3(rng.randf() * size, rng.randf() * 2.0, rng.randf() * size))
+	c._take_samples()
+	var corner := Vector3(1, 1.6, 1)
+	var far := Vector3(15, 1.6, 15)
+	for budget: int in [25_000, 40_000]:
+		var reaches := []
+		for eye: Vector3 in [corner, far]:
+			var reach := c._reach_for(eye, budget)
+			var drawn := c._by_distance(eye, reach).size()
+			reaches.push_back(reach)
+			check(reach == SplatCloud.LEAST or absf(drawn - budget) < budget * 0.05, "%d splats wanted, %d drawn with %.2f m" % [budget, drawn, reach])
+		check(reaches[1] > reaches[0] * 2.0, "further where there is little around")
+	check(c._reach_for(corner, 5000) == SplatCloud.LEAST, "never less than half a metre")
+	check(c._reach_for(corner, n * 2) == SplatCloud.MOST and c._by_distance(corner, SplatCloud.MOST).size() == n and c._finest, "enough for all: all of it in full")
+	c.free()
+
+
 ## A scan could not be opened, and meanwhile the settings forgot what they knew.
 func undone() -> void:
 	var choices := Settings.new(FOLDER.path_join("undone.cfg"))
 	choices.put("automatic", { "room": { "start": 125_000, "too_much": 250_000, "tries": 1, "calm": 0 } })
 	var d := Detail.new(choices)
-	var here := { "chunks": [{ "file": "a", "count": 800_000, "levels": [{ "file": "b", "count": 200_000 }, { "file": "c", "count": 100_000 }] }] }
+	var here := { "chunks": [{ "file": "a", "count": 800_000 }], "lite": { "chunks": [{ "file": "c", "count": 100_000 }] } }
 	var budget := d.begin(here)
 	var automatic := d.automatic
 	d.begin({ "chunks": [{ "file": "a", "count": 4000 }] })
@@ -340,7 +415,7 @@ func undone() -> void:
 	d.begin({ "chunks": [{ "file": "a", "count": 4000 }] })
 	choices.put("automatic", {})
 	d.undo()
-	check(d._scan == here and d.budget() == 200_000, "also if Automatic starts afresh meanwhile: %d" % d.budget())
+	check(d._scan == here and d.budget() == 100_000, "also if Automatic starts afresh meanwhile: %d" % d.budget())
 	d.free()
 
 
@@ -375,7 +450,7 @@ func settings() -> void:
 
 
 func room() -> void:
-	var big := scan("big", 400_000, 100_000, true) # levels of 200,000, 100,000 and 50,000
+	var big := scan("big", 400_000, 150_000, false)
 	var other := scan("other", 2000, 0, false)
 	var main: Node = load("res://main.tscn").instantiate()
 	root.add_child(main)
@@ -384,7 +459,7 @@ func room() -> void:
 	main.choices.put("automatic", {})
 	await create_timer(1.3).timeout # the first page
 	await main.open(big)
-	check(main.cloud.version.name == "level 1" and main.detail.automatic.budget == 200_000, "opens with Automatic: %s" % main.cloud.version.name)
+	check(main.cloud.version.name == "lite" and main.detail.automatic.budget == 150_000, "opens with Automatic: %s" % main.cloud.version.name)
 	await until(func() -> bool: return main.cloud.has_order)
 	main.stand_at(Vector3(3, 0.5, -2))
 	main.turn(0.7)
@@ -401,18 +476,18 @@ func room() -> void:
 			gaps[0] += 1)
 	for i in 30:
 		main.detail.take(1.0, 72.0, 72.0)
-	check(main._changing and main.cloud.version.name == "level 1", "the old splats stay while more are loaded")
+	check(main._changing and main.cloud.version.name == "lite", "the old splats stay while more are loaded")
 	await until(func() -> bool: return not main._changing)
 	check(main.cloud.version.name == "full" and main.cloud.has_order, "then all are shown")
 	check(main.choices.of("automatic").room == { "start": 300_000, "too_much": 0, "tries": 0, "calm": 0 }, "what is known is kept")
 	for i in 8:
 		main.detail.take(1.0, 30.0, 72.0)
 	await until(func() -> bool: return not main._changing)
-	check(main.cloud.version.name == "level 1" and main.choices.of("automatic").room.too_much == 400_000, "too slow: back to fewer")
+	check(main.cloud.version.name == "lite" and main.choices.of("automatic").room.too_much == 400_000, "too slow: back to fewer")
 
 	# By hand, from the page.
 	main.detail_page()
-	check(main.passthrough and not main.cloud.visible and main.ui._detail_text.text.begins_with("200,000 of the 400,000"), "the page says: " + main.ui._detail_text.text)
+	check(main.passthrough and not main.cloud.visible and main.ui._detail_text.text.begins_with("150,000 of the 400,000"), "the page says: " + main.ui._detail_text.text)
 	click(main.ui, "Everything")
 	check(main.ui._detail_text.text.contains("one moment"), "and then: " + main.ui._detail_text.text)
 	click(main.ui, "200,000")
@@ -428,7 +503,7 @@ func room() -> void:
 	click(main.ui, "Automatic")
 	check(main.detail.automatic.known().too_much == 0, "choosing Automatic again starts afresh")
 	await until(func() -> bool: return not main._changing)
-	check(main.cloud.version.name == "level 1", "with what it always starts with")
+	check(main.cloud.version.name == "lite", "with what it always starts with")
 	check(main.camera.global_transform.is_equal_approx(place) and main.meetings.meeting == meeting and is_instance_valid(meeting), "same place, same view, same meeting")
 	check(gaps[0] == 0, "there was always exactly one scan to see")
 
@@ -454,10 +529,36 @@ func room() -> void:
 	DirAccess.remove_absolute(big)
 	main._choose_splats(0)
 	await until(func() -> bool: return not main._changing)
-	check(main.cloud.version.name == "level 1", "if the file is gone, the old splats stay")
+	check(main.cloud.version.name == "lite", "if the file is gone, the old splats stay")
+	await levels_in_room(main)
 	check(main._reading == null, "nothing keeps the files in memory")
 	main.open(scan("late", 300_000, 0, false))
 	main.free()
+
+
+## A scan with levels: these are all loaded at once, and nothing has to be loaded when Automatic goes on.
+func levels_in_room(main: Node) -> void:
+	main._choose_splats(-1)
+	await until(func() -> bool: return not main._changing)
+	await main.open(scan("by distance", 400_000, 0, true))
+	await until(func() -> bool: return main.cloud.has_order)
+	var cloud: SplatCloud = main.cloud
+	check(cloud.version.name == "by distance" and cloud._positions.size() == 750_000 and cloud.budget == 200_000, "Automatic loads all levels: %d splats" % cloud._positions.size())
+	check(cloud.shown > 0 and cloud.shown <= 480_000 and cloud.multimesh.visible_instance_count == cloud.shown, "and draws some of them: %d" % cloud.shown)
+	for i in 20:
+		main.detail.take(1.0, 72.0, 72.0)
+	await until(func() -> bool: return main.cloud._sorted_budget == main.detail.wanted_splats() and main.cloud.is_sorted())
+	check(main.detail.wanted_splats() > 200_000 and main.cloud == cloud and not main._changing, "more without loading: %d" % main.detail.wanted_splats())
+	check(main.choices.of("automatic").has("room with levels"), "kept apart from scans without levels")
+	main.choices.put("headset_fps", 45)
+	check(main.detail.wanted_splats() == 200_000 and main.detail._kind() == "room with levels at 45", "for another number of pictures it starts afresh")
+	main.choices.put("headset_fps", 72)
+	check(main.detail.wanted_splats() > 200_000, "and still knows what it found out before")
+	main.detail_page()
+	check(main.ui._detail_text.text.contains("ull detail"), "the page says: " + main.ui._detail_text.text)
+	main._choose_splats(0)
+	await until(func() -> bool: return not main._changing)
+	check(main.cloud.version.name == "full" and main.cloud.multimesh.visible_instance_count == 400_000, "a number that was chosen shows one version only")
 
 
 func click(ui: QuestUi, text: String) -> void:

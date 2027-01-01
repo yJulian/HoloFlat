@@ -1,5 +1,5 @@
 extends Node3D
-## Viewer for .holo scans, in the headset (OpenXR) and as a desktop window. In the headset the app
+## Viewer for .holo scans, in the headset (OpenXR), on a phone and as a desktop window. In the headset the app
 ## starts as a 2D window. Only recording and looking at a scan need the room, which is a second
 ## process of the same app. Both stay open, and one tells the other what to do, see switch_to().
 ## Desktop: godot --path viewer -- <file.holo>
@@ -7,14 +7,14 @@ extends Node3D
 ##          godot --path viewer -- --server http://PC:47110 --meet <code of a meeting>
 ##          godot --path viewer -- --scans <folder>
 ## Normally started with "holoflat view", or as HoloFlat-Viewer.exe, which lists the scans beside it.
-## Everything that only the PC has is in desktop.gd.
+## Everything that only the PC has is in desktop.gd, and what only the phone has in phone.gd.
 
 const EYE_HEIGHT := 1.6
 const ENOUGH_SHARE := 0.5 # of what was seen; two minutes in a living room gave 0.6
 const SHORTEST_PINCH := 0.25 # seconds; bare hands touch their fingers all the time
 const MICROPHONE := "android.permission.RECORD_AUDIO"
 const TASK := "user://task-%s.json" # for "room" or "window"
-const PC_CODE := 6 # digits of a meeting over the PC
+const PC_CODE: Array[int] = [6, 12] # digits of a meeting over the PC, and over a server for several people
 const PERMISSIONS: Array[String] = ["horizonos.permission.HEADSET_CAMERA", "com.oculus.permission.USE_SCENE"]
 
 var teleport := Teleport.new()
@@ -25,6 +25,7 @@ var cloud: SplatCloud
 var arc := MeshInstance3D.new()
 var in_vr := false # the room: the headset shows 3D
 var in_window := false # a 2D window of the headset, only pages
+var phone: Phone # only on a phone, where the pages and the scan share one screen
 var hybrid := false # the app can switch between the two
 var switched := [] # instead of switching, on the desktop in tests/flow.gd
 var _away := false # the other side is in front
@@ -36,10 +37,10 @@ var _head := Vector2.ZERO # where the head was in the play space, last frame
 var shot_path := ""
 var shot_look := Vector2.ZERO
 var desktop: Desktop # only on the PC
-var choices: Settings # only on the headset
-var detail: Detail # only in the room
+var choices: Settings # only on the headset and the phone
+var detail: Detail # only where scans can be seen on these
 var link := PcLink.new()
-var recorder := Recorder.new()
+var recorder: Recorder
 var live := LiveUpload.new()
 var ui: QuestUi
 var hud: Hud
@@ -80,7 +81,9 @@ func _ready() -> void:
 	left_hand.tracker = &"left_hand"
 	left_hand.pose = &"aim"
 	origin.add_child(left_hand)
+	var on_phone := OS.has_feature("phone") or OS.get_cmdline_user_args().has("--phone-ui")
 	add_child(link)
+	recorder = PhoneRecorder.new() if on_phone else HeadsetRecorder.new()
 	add_child(recorder)
 	add_child(live)
 	live.setup(link)
@@ -90,10 +93,10 @@ func _ready() -> void:
 	for hand: XRController3D in [left_hand, right_hand]:
 		hand.button_pressed.connect(_on_button.bind(hand))
 		hand.button_released.connect(_on_release.bind(hand))
-	if Engine.has_singleton("HoloQuest"):
-		var quest: Object = Engine.get_singleton("HoloQuest")
-		quest.connect("file_picked", open)
-		quest.connect("file_failed", notice)
+	for plugin: String in ["HoloQuest", "HoloPhone"]:
+		if Engine.has_singleton(plugin):
+			Engine.get_singleton(plugin).connect("file_picked", open)
+			Engine.get_singleton(plugin).connect("file_failed", notice)
 	arc.mesh = ImmediateMesh.new()
 	arc.top_level = true
 	var mat := StandardMaterial3D.new()
@@ -118,20 +121,30 @@ func _ready() -> void:
 			_boundary = Engine.get_singleton("OpenXRMetaBoundaryVisibilityExtension")
 			_boundary.connect("openxr_meta_boundary_visibility_changed", func(on: bool) -> void:
 				print("HoloFlat boundary visible: %s" % on))
-	if in_vr or in_window:
+	if in_vr or in_window or on_phone:
 		choices = Settings.new("user://headset.cfg")
 		choices.changed.connect(func(_name: String) -> void: choices.save())
-		ui = QuestUi.new(in_window)
+		ui = PhoneUi.new() if on_phone else QuestUi.new(in_window)
 		add_child(ui)
 		ui.section_chosen.connect(show_section)
 	if in_window and Engine.has_singleton("HoloQuest"):
 		var quest: Object = Engine.get_singleton("HoloQuest")
 		if quest.has_java_method("canShowStereo") and quest.canShowStereo():
 			ui.window_stereo = quest
-	if in_vr:
+	if in_vr or on_phone:
 		detail = Detail.new(choices)
 		add_child(detail)
 		detail.changed.connect(change_detail)
+	if on_phone:
+		phone = Phone.new(ui, recorder, camera, teleport, choices)
+		add_child(phone)
+		detail.fixed_rate = Phone.RATE
+		phone.menu_wanted.connect(scan_menu)
+		phone.finish_wanted.connect(_finish_recording)
+		recorder.changed.connect(func(photos: int, hint: String, good: bool) -> void:
+			phone.hud.show_state(photos, recorder.coverage.share(), hint, good, live.text(), live.state != LiveUpload.WAITING))
+		get_tree().quit_on_go_back = false
+	if in_vr:
 		hud = Hud.new()
 		add_child(hud)
 		hands = Hands.new(headset)
@@ -165,7 +178,7 @@ func _ready() -> void:
 			"--code": code = value; i += 1
 			"--meet": meet = value; i += 1
 			"--settings": settings = value; i += 1
-			"--headset-ui", "--window-ui", "--repair": pass
+			"--headset-ui", "--window-ui", "--phone-ui", "--repair": pass
 			"--out": i += 1
 			"--shot": shot_path = value; i += 1
 			"--look": shot_look = Vector2(value.get_slice(",", 0).to_float(), value.get_slice(",", 1).to_float()); i += 1
@@ -211,7 +224,7 @@ static func scan_among(args: PackedStringArray) -> String:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_GO_BACK_REQUEST and in_window and not ui.go_back():
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and (in_window or phone) and not _go_back():
 		get_tree().quit()
 	elif what == NOTIFICATION_APPLICATION_RESUMED and _away:
 		_away = false
@@ -220,13 +233,24 @@ func _notification(what: int) -> void:
 			carry_on(task)
 
 
+## The back gesture. False if there is nothing to go back to.
+func _go_back() -> bool:
+	if ui.is_open():
+		return ui.go_back()
+	if recorder.running:
+		_finish_recording()
+	else:
+		scan_menu()
+	return true
+
+
 # --- window and room
 
 
 ## Brings the room or the window to the front. `task` says what carry_on() does there. False if the
 ## app cannot switch, then everything happens where the person is.
 func switch_to(room: bool, task := {}) -> bool:
-	if room == in_vr:
+	if room == in_vr or phone:
 		return false
 	if not hybrid:
 		switched = [room, task]
@@ -337,6 +361,9 @@ func open(path: String) -> void:
 	(arc.mesh as ImmediateMesh).clear_surfaces()
 	if desktop:
 		desktop.show_scan(path, file, cloud, false)
+	elif phone:
+		phone.touch.begin(file)
+		resume_scan()
 	else:
 		to_start()
 		resume_scan()
@@ -407,6 +434,8 @@ func _exchange() -> bool:
 	cloud = next
 	cloud.visible = not passthrough
 	old.queue_free()
+	if phone:
+		phone.touch.begin(file, true)
 	if desktop:
 		desktop.show_scan(_path, file, cloud, true)
 	else:
@@ -463,6 +492,9 @@ func resume_scan() -> void:
 	if in_vr:
 		ui.close()
 		set_passthrough(false)
+	elif phone:
+		ui.close()
+		phone.touch.apply_fov() # a recording may have changed it
 
 
 func main_menu() -> void:
@@ -486,6 +518,8 @@ func scan_menu() -> void:
 	var how := "Push the right stick forward to aim and let go to jump there.\nTurn with the stick to the sides."
 	if Hands.is_bare(left_hand) or Hands.is_bare(right_hand):
 		how = "Pinch and hold to aim, let go to jump there.\nFor this menu, turn your left palm to your face and pinch."
+	if phone:
+		how = "Pull with one finger to look around and tap to go somewhere.\nTwo fingers walk."
 	ui.show_message("Scan", how, [
 		["Back to the scan", resume_scan],
 		["Back to the start", func() -> void:
@@ -493,8 +527,8 @@ func scan_menu() -> void:
 			resume_scan()],
 		["Meet here", _open_meeting],
 		["Settings", detail_page],
-		["Other scans", switch_to.bind(false, { "do": "scans" })],
-		["Close", switch_to.bind(false)]], resume_scan, "cube")
+		["Other scans", scans_page if phone else switch_to.bind(false, { "do": "scans" })],
+		["Main menu", main_menu] if phone else ["Close", switch_to.bind(false)]], resume_scan, "cube")
 	ui.select("")
 	ui.open(camera.global_transform)
 
@@ -516,7 +550,7 @@ func detail_page() -> void:
 
 func _show_settings(back := Callable()) -> int:
 	return ui.show_settings(choices.of("headset_splats"), choices.of("follow_floor"), _about_detail(), _choose_splats,
-			func(on: bool) -> void: choices.put("follow_floor", on), back)
+			Callable() if phone else func(on: bool) -> void: choices.put("follow_floor", on), back)
 
 
 ## Automatic starts afresh each time it is chosen. Perhaps something else slowed the headset down the last time.
@@ -555,14 +589,14 @@ func name_page() -> void:
 
 
 func join_page() -> void:
-	var direct := DirectMeeting.code_length() if DirectMeeting.is_possible() else PC_CODE
-	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", maxi(direct, PC_CODE), false, "Join",
-			func(t: String) -> bool: return t.length() == PC_CODE or t.length() == direct, _join, meet_page)
+	var lengths := PC_CODE + ([DirectMeeting.code_length()] as Array[int] if DirectMeeting.is_possible() else [] as Array[int])
+	ui.show_keypad("Join a meeting", "Enter the code. Whoever opened the meeting can see it.", "", lengths.max(), false, "Join",
+			func(t: String) -> bool: return lengths.has(t.length()), _join, meet_page)
 
 
 ## The length of the code tells which way it is. Whoever has one needs no pairing.
 func _join(code: String) -> void:
-	if code.length() == PC_CODE:
+	if PC_CODE.has(code.length()):
 		with_pc(_join_now.bind(code), Callable(), false)
 	else:
 		_knock(code)
@@ -667,7 +701,7 @@ func _open_meeting() -> void:
 	if not DirectMeeting.is_possible():
 		_open_over_pc()
 		return
-	ui.show_message("Meet here", "Over the internet, the headsets connect directly and yours sends the scan.\nIn the same network, all of that can go over your PC.", [
+	ui.show_message("Meet here", "Over the internet, the devices connect directly and yours sends the scan.\nIn the same network, all of that can go over your PC.", [
 			["Over the internet", _open_direct], ["Over the PC", _open_over_pc]], scan_menu, "people")
 
 
@@ -765,9 +799,9 @@ func leave_meeting() -> void:
 		meeting = null
 
 
-## Only the headset speaks. On a PC the loudspeakers would send everybody their own voice back.
+## Only the headset speaks. On a PC and a phone the loudspeakers would send everybody their own voice back.
 func _ask_for_microphone(for_: Meeting) -> void:
-	if not OS.has_feature("android"):
+	if not OS.has_feature("android") or phone:
 		return
 	if not OS.get_granted_permissions().has(MICROPHONE):
 		OS.request_permission(MICROPHONE)
@@ -787,6 +821,8 @@ func _stand_apart(place: int) -> void:
 		return
 	if desktop:
 		desktop.controls.go_to(spot)
+	elif phone:
+		phone.touch.go_to(spot)
 	else:
 		stand_at(spot)
 
@@ -803,7 +839,7 @@ func _show_meeting() -> void:
 		if direct and not direct.missing().is_empty():
 			who += ".\nStill connecting to %s" % ", ".join(direct.missing())
 	var voice := meeting.voice
-	var sound := "The others cannot hear you, because the app may not use the microphone."
+	var sound := "You can hear the others. On a phone they cannot hear you." if phone else "The others cannot hear you, because the app may not use the microphone."
 	if voice.can_hear():
 		sound = "Your microphone is off." if voice.muted else "The others can hear you."
 	var buttons := [["Back to the scan", resume_scan], ["Back to the start", func() -> void:
@@ -829,7 +865,7 @@ func latest() -> Array:
 	var all := recordings().filter(func(r: Dictionary) -> bool: return not r.computed)
 	all.append_array(Library.scans("user://scans"))
 	all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.created > b.created)
-	return all.slice(0, QuestUi.COLUMNS).map(func(e: Dictionary) -> Array:
+	return all.slice(0, ui.columns).map(func(e: Dictionary) -> Array:
 		return recording_card(e) if e.has("folder") else scan_card(e, open.bind(e.path)))
 
 
@@ -848,7 +884,7 @@ func recording_card(r: Dictionary) -> Array:
 
 
 func _scan_tabs(on_pc: bool) -> Array:
-	return [["On this headset", not on_pc, scans_page], ["On the PC", on_pc, pc_scans_page]]
+	return [["On this " + ui.device, not on_pc, scans_page], ["On the PC", on_pc, pc_scans_page]]
 
 
 func scans_page() -> void:
@@ -867,8 +903,27 @@ func pc_scans_page() -> void:
 			return
 		var items := []
 		for s: Dictionary in scans:
-			items.push_back(scan_card({ "title": s.title, "created": s.created_unix, "splats": s.splat_count }, open_remote.bind(s.id, s.title)))
+			var action := remote_page.bind(s) if link.is_server() else open_remote.bind(s.id, s.title)
+			items.push_back(scan_card({ "title": s.title, "created": s.created_unix, "splats": s.splat_count }, action))
 		ui.show_grid("scans", items, ["There is no finished scan on the PC yet."], _scan_tabs(true)))
+
+
+## On a server for several people there is only so much space for each, and no window in which to make some.
+func remote_page(s: Dictionary) -> void:
+	var title := Library.nice_title(s.title)
+	ui.show_message(title, "%s splats" % QuestUi.with_commas(int(s.splat_count)), [["Open the scan", open_remote.bind(s.id, s.title)],
+		["Delete on the server", func() -> void:
+			ui.show_message("Delete on the server?", "%s and its recording will be deleted there. What is on this %s stays." % [title, ui.device], [
+				["Keep", pc_scans_page],
+				["Delete", func() -> void:
+					await link.remove_scan(s.id)
+					var problem := link.error
+					await link.drop(s.id)
+					if problem != "":
+						notice(problem)
+					else:
+						pc_scans_page()]], pc_scans_page, "trash")]], pc_scans_page, "cube")
+	ui.select("scans")
 
 
 ## Recordings stay on the headset, so a missing PC never costs one.
@@ -896,12 +951,12 @@ static func _preview(photos: PackedStringArray) -> String:
 
 
 func recordings_page() -> void:
-	ui.show_grid("recordings", recordings().map(recording_card), ["No recording on this headset yet.", "Record a room", guide_page])
+	ui.show_grid("recordings", recordings().map(recording_card), ["No recording on this %s yet." % ui.device, "Record a room", guide_page])
 
 
 func recording_page(r: Dictionary) -> void:
 	var delete := func() -> void:
-		ui.show_message("Delete recording?", "%s will be deleted from the headset for good." % Library.nice_title(r.title), [
+		ui.show_message("Delete recording?", "%s will be deleted from the %s for good." % [Library.nice_title(r.title), ui.device], [
 			["Keep", recordings_page],
 			["Delete for good", func() -> void:
 				delete_recording(r.folder)
@@ -939,8 +994,8 @@ func delete_recording(folder: String) -> void:
 
 
 func _show_link(connected: bool) -> void:
-	var way := "PC over USB" if link.on_usb() else "PC on Wi-Fi"
-	var problem := "Pair with PC" if link.status == 401 else "No PC"
+	var way := "Server" if link.is_server() else "PC over USB" if link.on_usb() else "PC on Wi-Fi"
+	var problem := "Pair with PC" if link.status == 401 else "No server" if link.is_server() else "No PC"
 	ui.set_pc(way if connected else problem, QuestUi.GOOD if connected else QuestUi.WARN)
 
 
@@ -991,33 +1046,51 @@ func with_pc(then: Callable, without := Callable(), paired := true) -> void:
 
 
 func no_pc_page(then: Callable, without := Callable(), paired := true) -> void:
-	var buttons := [["Search again", with_pc.bind(then, without, paired)], ["Enter IP address", address_page.bind(then, without, paired)]]
+	var buttons := [["Search again", with_pc.bind(then, without, paired)], ["Enter IP address", address_page.bind(then, without, paired)],
+			["Use a server", server_address_page.bind(then, without, paired)]]
 	if without.is_valid():
 		buttons.push_back(["Record without PC", without])
-	ui.show_message("No PC connected", "Start HoloFlat on the PC and plug the headset in over USB.\nWithout a cable, both must be in the same Wi-Fi.", buttons, main_menu, "pc")
+	var what := "Start HoloFlat on the PC and plug the headset in over USB.\nWithout a cable, both must be in the same Wi-Fi."
+	if phone:
+		what = "Start HoloFlat on the PC. The phone must be in the same Wi-Fi."
+	if link.is_server():
+		what = "%s does not answer." % link.address()
+	ui.show_message("No server" if link.is_server() else "No PC connected", what, buttons, main_menu, "pc")
 
 
 func address_page(then: Callable, without := Callable(), paired := true) -> void:
-	var start := link.address() if link.address() != "" else PcLink.address_start()
+	var start := link.address() if link.address() != "" and not link.is_server() else PcLink.address_start()
 	ui.show_keypad("IP address of the PC", "It is shown in the HoloFlat window on the PC.", start, 15, true, "Connect",
 			func(t: String) -> bool: return t.count(".") == 3 and t.is_valid_ip_address(),
-			func(t: String) -> void:
-				var page := ui.show_progress("Connect to PC", "Connecting to %s" % t)
-				var ok := await link.use_address(t)
-				if page != ui.page:
-					return
-				if ok:
-					with_pc(then, without, paired)
-				else:
-					_show_link(false)
-					ui.show_message("No answer", "HoloFlat does not answer at %s. Is it running there?\nIf so, the Windows firewall is probably blocking the connection." % t, [
-						["Change address", address_page.bind(then, without, paired)], ["Main menu", main_menu]], main_menu),
-			main_menu)
+			_connect_to.bind(address_page.bind(then, without, paired), then, without, paired), main_menu)
+
+
+## HoloFlat on a computer that is somewhere else, see serve --users.
+func server_address_page(then: Callable, without := Callable(), paired := true) -> void:
+	ui.show_letters("Use a server", "Its address, for example scans.example.org. Whoever runs it gives you a code as well.",
+			link.address() if link.is_server() else "", 60, "Connect",
+			_connect_to.bind(server_address_page.bind(then, without, paired), then, without, paired), main_menu, true)
+
+
+func _connect_to(t: String, again: Callable, then: Callable, without: Callable, paired: bool) -> void:
+	var page := ui.show_progress("Connect", "Connecting to %s" % t)
+	var ok := await link.use_address(t)
+	if page != ui.page:
+		return
+	if ok:
+		with_pc(then, without, paired)
+		return
+	_show_link(false)
+	ui.show_message("No answer", "HoloFlat does not answer at %s. Is it running there?\nIf so, the Windows firewall is probably blocking the connection." % t, [
+		["Change address", again], ["Main menu", main_menu]], main_menu)
 
 
 func code_page(then: Callable, without := Callable()) -> void:
-	ui.show_keypad("Pair with PC", "Enter the pairing code. It is shown in the HoloFlat window on the PC.", "", 6, false, "Pair",
-			func(t: String) -> bool: return t.length() == 6,
+	var hint := "Enter the pairing code. The HoloFlat window on the PC shows it, or you got one for a server."
+	if link.is_server():
+		hint = "Enter the code with 12 digits that you got for %s. It works once." % link.address()
+	ui.show_keypad("Pair with PC", hint, "", 12, false, "Pair",
+			func(t: String) -> bool: return t.length() == 6 or t.length() == 12,
 			func(t: String) -> void:
 				var page := ui.show_progress("Pair with PC", "Pairing")
 				var ok := await link.pair(t)
@@ -1035,8 +1108,12 @@ func code_page(then: Callable, without := Callable()) -> void:
 
 func pc_page() -> void:
 	with_pc(func() -> void:
-		ui.show_message("PC connected", "The headset is connected by USB cable." if link.on_usb() else "Address: %s" % link.address(), [
-			["Scans on the PC", pc_scans_page], ["Other IP address", address_page.bind(pc_page)]], main_menu, "pc")
+		var what := "The headset is connected by USB cable." if link.on_usb() else "Address: %s" % link.address()
+		if link.user != "":
+			what += "\nYou are %s there." % link.user
+		ui.show_message("Server connected" if link.is_server() else "PC connected", what, [
+			["Scans on the PC", pc_scans_page], ["Other IP address", address_page.bind(pc_page)],
+			["Other server" if link.is_server() else "Use a server", server_address_page.bind(pc_page)]], main_menu, "pc")
 		ui.select("pc"))
 
 
@@ -1047,7 +1124,9 @@ func notice(text: String) -> void:
 
 
 func pick_file() -> void:
-	if Engine.has_singleton("HoloQuest"):
+	if phone:
+		phone.pick_file()
+	elif Engine.has_singleton("HoloQuest"):
 		Engine.get_singleton("HoloQuest").pickFile()
 
 
@@ -1092,10 +1171,17 @@ func guide_page() -> void:
 			[QuestUi.BAD, "Red: photographed only once"],
 			[QuestUi.WARN, "Yellow: needs a look from another side"],
 			[QuestUi.ACCENT, "Gone: finished"]],
-			[["Start", start_recording]], main_menu)
+			[["Start", start_recording]], main_menu, Phone.NOTE if phone else "")
 
 
 func start_recording() -> void:
+	if phone:
+		var problem := await phone.prepare_recording()
+		if problem != "":
+			notice(problem)
+		else:
+			with_pc(_record.bind(true), _record.bind(false))
+		return
 	for p in PERMISSIONS:
 		if not OS.get_granted_permissions().has(p):
 			OS.request_permission(p)
@@ -1116,9 +1202,18 @@ func _record(with_live: bool) -> void:
 	if not recorder.start():
 		origin.transform = _scan_origin
 		return
+	_hide_scan(true)
 	if with_live:
 		live.start(recorder.folder)
 	ui.close()
+
+
+## On a phone nothing else does it, as there is no room to be seen behind.
+func _hide_scan(on: bool) -> void:
+	if phone and cloud:
+		cloud.visible = not on
+	if phone and meeting:
+		meeting.visible = not on
 
 
 func _finish_recording() -> void:
@@ -1142,7 +1237,8 @@ func _finish_now() -> void:
 
 func _ask_to_go_on(title: String, text: String, otherwise: Array) -> void:
 	recorder.pause(true)
-	hud.visible = false
+	if hud:
+		hud.visible = false
 	ui.show_message(title, text, [["Keep recording", _go_on], otherwise], _go_on, "film")
 	ui.select("")
 	ui.open(camera.global_transform)
@@ -1161,13 +1257,15 @@ func _discard_recording() -> void:
 
 
 func _end_recording() -> void:
-	hud.visible = false
+	if hud:
+		hud.visible = false
 	ui.show_progress("One moment", "Saving the last photos")
 	ui.select("")
 	ui.open(camera.global_transform)
 	await recorder.stop()
 	live.finish()
 	origin.transform = _scan_origin
+	_hide_scan(false)
 	ui.place(camera.global_transform)
 
 
@@ -1228,14 +1326,17 @@ func _compute_now(folder: String) -> void:
 		return
 	if path == "":
 		notice(problem)
-	elif in_window: # the person may be doing something else beside it
-		ui.show_message("The scan is ready", "Step into it in full size.", [["Open the scan", open.bind(path)], ["Later", main_menu]], main_menu, "cube")
+	elif in_window or phone: # the person may be doing something else beside it
+		ui.show_message("The scan is ready", "Look around in it." if phone else "Step into it in full size.", [["Open the scan", open.bind(path)], ["Later", main_menu]], main_menu, "cube")
 	else:
 		open(path)
 
 
 ## Puts the person where the scan starts, in front of it if it is an object.
 func to_start() -> void:
+	if phone:
+		phone.touch.start_again()
+		return
 	var scan := cloud.manifest
 	var s: Dictionary = scan.spawn
 	origin.rotation.y = 0.0 if scan.kind == "object" else float(s.yaw)
@@ -1259,7 +1360,7 @@ func turn(angle: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if cloud:
+	if cloud and cloud.visible:
 		cloud.update_order(camera.global_position)
 	if in_vr:
 		_hide_boundary(delta)
@@ -1270,6 +1371,9 @@ func _process(delta: float) -> void:
 			hud.follow(camera.global_transform, delta, Hands.is_bare(left_hand))
 	elif in_window:
 		_watch_cable(delta)
+	elif phone:
+		phone.update(cloud)
+		detail.update(cloud if not (ui.is_open() or _loading or _changing or recorder.running) else null)
 
 
 func _on_button(button: String, hand: XRController3D) -> void:

@@ -1,12 +1,12 @@
 //! cargo run --release --example coverage -- <recording> <scan.holo>
-//! Tells when a spot was photographed often enough, for ENOUGH, NEED and APART in viewer/coverage.gd. The scan has to
+//! Tells when a spot was photographed often enough, for ENOUGH, NEED and APART in viewer/record/coverage.gd. The scan has to
 //! come from the same recording with `holoflat process --holdout 8`: the photos kept back are compared with it
 //! cell by cell, sorted by how many photos showed the cell and from how many directions.
 use glam::{IVec3, Vec3};
 use holo_pc::{backend::Job, prepare, recording::{DepthFrame, ImageFrame, Recording}, score};
 use std::{collections::{BTreeMap, HashMap}, f32::consts::PI, fs::File, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
-// As in viewer/coverage.gd.
+// As in viewer/record/coverage.gd.
 const ENOUGH: usize = 3;
 const NEED: usize = 2;
 const APART: f32 = 8.0;

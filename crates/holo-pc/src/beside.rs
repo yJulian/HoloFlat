@@ -34,7 +34,7 @@ const LOOKS: i32 = 3;
 const KNOWN: f32 = 0.7;
 /// And at most this share closer than so many metres.
 const CLOSE: (f32, f32) = (0.05, 0.4);
-/// Pixels of 1024. The repair keeps the brightness and colour of larger squares, as in viewer/repair.gd.
+/// Pixels of 1024. The repair keeps the brightness and colour of larger squares, as in viewer/desktop/repair.gd.
 const SQUARE: u32 = 64;
 /// Points on each side at which is asked whether something was ever seen there.
 const GRID: (u32, u32) = (32, 18);

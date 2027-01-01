@@ -12,6 +12,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 [audio]
 
 driver/enable_input.android=true
+driver/enable_input.phone=false
 
 [debug]
 
@@ -22,10 +23,11 @@ file_logging/max_log_files=10
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/handheld/orientation.phone=1
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/holoflat_quest/plugin.cfg")
+enabled=PackedStringArray("res://addons/holoflat/plugin.cfg")
 
 [rendering]
 
@@ -40,6 +42,7 @@ environment/defaults/default_clear_color=Color(0.05, 0.06, 0.08, 1)
 openxr/enabled=true
 openxr/enabled.windows=false
 openxr/enabled.linuxbsd=false
+openxr/enabled.phone=false
 openxr/reference_space=1
 openxr/environment_blend_mode=0
 openxr/foveation_level=3

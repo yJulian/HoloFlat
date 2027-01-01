@@ -1,6 +1,6 @@
 //! NVIDIA Fixer, a neural network that repairs streaks, blur and holes in pictures of splats. It runs in a program of its
 //! own, because it needs Python and CUDA: the one of the viewer, viewer/fixer/server.py. Both share what was loaded for
-//! it, so changes here and in viewer/fixer.gd belong together.
+//! it, so changes here and in viewer/desktop/fixer.gd belong together.
 
 use crate::hide_console;
 use anyhow::{bail, ensure, Context, Result};

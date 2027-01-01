@@ -1,4 +1,4 @@
-# What portable.ps1 and quest.ps1 have in common. Expects the folder for downloads in $Cache.
+# What portable.ps1 and app.ps1 have in common. Expects the folder for downloads in $Cache.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # otherwise downloads take many times as long
 Set-Location (Split-Path $PSScriptRoot)

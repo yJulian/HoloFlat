@@ -57,7 +57,7 @@ func depth_conversion() -> void:
 	var img := Image.create(8, 4, false, Image.FORMAT_RF)
 	img.fill(Color(clip.z / clip.w * 0.5 + 0.5, 0, 0))
 	img.set_pixel(0, 0, Color(1, 0, 0)) # nothing measured, bottom left in OpenGL
-	var r := Recorder.new()
+	var r := HeadsetRecorder.new()
 	r.folder = "user://test"
 	DirAccess.make_dir_recursive_absolute("user://test/depth")
 	r._index = FileAccess.open("user://test/frames.jsonl", FileAccess.WRITE)
@@ -622,7 +622,7 @@ func blur() -> void:
 
 ## A calm photo gets the pose of the middle of its exposure, a blurred one disappears.
 func photo_index() -> void:
-	var r := Recorder.new()
+	var r := HeadsetRecorder.new()
 	r._logged = true
 	r.folder = "user://test"
 	DirAccess.make_dir_recursive_absolute("user://test/images")
@@ -688,7 +688,7 @@ class FakeSensor:
 
 
 class FakeRecorder:
-	extends Recorder
+	extends HeadsetRecorder
 
 	func _read_depth(number: int, t: int) -> void:
 		_unpacking += 1
@@ -732,7 +732,7 @@ func depth_sensor() -> void:
 func light() -> void:
 	# ISO and milliseconds of recordings: daylight, evening with a ceiling lamp, evening with less than that.
 	for how: Array in [[300, 5.8, false], [1310, 5.8, false], [1750, 6.3, true], [2060, 9.1, true], [0, 10.0, false]]:
-		var r := Recorder.new()
+		var r := HeadsetRecorder.new()
 		for i in Recorder.LIGHT_PHOTOS - 1:
 			r._measure_light(how[0], how[1] / 1000.0)
 		check(r._light_hint == 0.0, "no hint before a few photos")

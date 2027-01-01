@@ -1,7 +1,7 @@
 # Plan: sharper scans, less drift
 
 Working document. Tick things off here as they are done, so the work can be continued at any point.
-Started 2026-12-26. Nothing is committed yet; everything lives in the working tree.
+Started 2026-12-26. Files that were moved on 2027-01-01 have their new paths here.
 
 ## Findings
 
@@ -68,7 +68,7 @@ Started 2026-12-26. Nothing is committed yet; everything lives in the working tr
 ### 6b. Coverage display and new interface (asked for on 2026-12-26)
 
 Coverage: while recording, small coloured dots on the real surfaces show where photos are missing.
-- [x] `viewer/coverage.gd`: the depth map of every accepted photo is sorted into cells of about 15 cm in a
+- [x] `viewer/record/coverage.gd`: the depth map of every accepted photo is sorted into cells of about 15 cm in a
       worker thread. Per cell: the directions it was photographed from, not only how often.
 - [x] Red = seen once, yellow = several times but from nearly the same direction, gone = done
 - [x] When a cell counts as done is measured on the real recording with 360 photos
@@ -109,7 +109,7 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
       found next to it and in the path
 - [x] `serve` prints what the window shows (address, code, activity, progress) and takes `--quality`; Ctrl+C and
       `docker stop` end it and the running computation at once
-- [x] `Dockerfile`: Ubuntu 26.04, COLMAP 4.2.1 built for the processor (Ubuntu only has 3.12, whose database does
+- [x] `packaging/server/Dockerfile`: Ubuntu 26.04, COLMAP 4.2.1 built for the processor (Ubuntu only has 3.12, whose database does
       not fit `photos.rs`), a small OpenImageIO (that of Ubuntu brings 800 MB along), Brush 0.3.0. 262 MB to download.
 - [x] `.github/workflows/pc.yml`: tests with and without the window, builds the image, computes a small scan with
       it, publishes to ghcr.io from `main` and version tags
@@ -122,7 +122,7 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
       (`XR_ERROR_RUNTIME_FAILURE`), and the vendor plugin only prints that. No dots, 0%, and 500 photos were "not
       enough". The recorder now watches the maps, starts the sensor again and says so if none come
 - [x] Finishing before half is done asks first, dark rooms give a hint
-- [x] `viewer/directions.gd`: ring and arrow for parts of the room that nobody has looked at. The dots only lie on
+- [x] `viewer/record/directions.gd`: ring and arrow for parts of the room that nobody has looked at. The dots only lie on
       surfaces that were seen. A dark cloud in one scan was a hole of this kind: 97% of it was in no photo
 - [x] The app writes its log to `files/logs` on the headset (`adb shell run-as de.holoflat.app`)
 - [x] `clean.rs`: splats that float in the air are removed before the last 30% of the steps (see 6g and Results)
@@ -133,7 +133,7 @@ Interface: hybrid app (the user wants a real 2D window, a short start in between
 - [x] `packaging/portable.ps1`: one ZIP with the program, Brush, COLMAP without its test programs, the C++ runtime for
       COLMAP and the viewer. 191 MB, unpacked 438 MB. All downloads are pinned by their checksum
 - [x] The program itself needs no C++ runtime any more (`crt-static`)
-- [x] `packaging/quest.ps1` builds the app for the headset, also on GitHub (asked for on 2026-12-28). Its manifest and
+- [x] `packaging/app.ps1` builds the app for the headset, also on GitHub (asked for on 2026-12-28). Its manifest and
       libraries are the same as in the app that was built by hand. It is a debug build like that one
 - [x] The viewer is a single file of 110 MB made with the template of Godot (`HoloFlat-Viewer.exe`). It also runs alone:
       opens a scan that is dropped on its icon and lists those beside it
@@ -196,12 +196,12 @@ Bare walls came out blotchy, with clouds in front of them. Measured on two real 
       bright spots around the ceiling lamp. It has to leave out overexposed places
 
 ### 6i. NVIDIA Fixer in the viewer (asked for on 2026-12-28)
-- [x] `viewer/fixer.gd` looks for a card with `nvidia-smi`, loads Python, PyTorch and the model after a question, and hands
+- [x] `viewer/desktop/fixer.gd` looks for a card with `nvidia-smi`, loads Python, PyTorch and the model after a question, and hands
       pictures to `viewer/fixer/server.py` through pipes. Everything is pinned by checksums and stays in one folder. The
       switch is grey where it cannot work
 - [x] Runs on Windows although NVIDIA only names Linux. Three packages that do not exist there are replaced by a few lines
       of PyTorch. Compared with NVIDIA's own script the result differs by 0.009 of 255 on average, by 1 at most
-- [x] `viewer/repair.gd` lays only the difference over the picture. Fixer was trained with 1024x576 pixels and shifts the
+- [x] `viewer/desktop/repair.gd` lays only the difference over the picture. Fixer was trained with 1024x576 pixels and shifts the
       brightness of whole areas by 1 to 5%. So the window keeps its own pixels, and areas of 64 pixels their tone
 - [x] Measured at 1728x960 on photos that the scans never saw, before and after. LPIPS says how different a picture looks
       to people, less is better: flat 0.415 and 0.369, small recording 0.286 and 0.257. PSNR loses 0.3 and 0.1 dB
@@ -301,7 +301,7 @@ would need HTTPS. An app could use the same upload later.
 moved between scan and photos become blurred.
 
 ### 6l. Controllers and hands in the scan (asked for on 2026-12-28)
-- [x] `viewer/hands.gd` shows the controllers with the model of the headset (`XR_FB_render_model`), and bare hands with their
+- [x] `viewer/headset/hands.gd` shows the controllers with the model of the headset (`XR_FB_render_model`), and bare hands with their
       fingers (`XR_FB_hand_tracking_mesh`). Menus and recording show the real room, so there it is not needed
 - [x] Bare hands can do everything but turn: pinch to click, to pull a list and to jump, left palm to the face and pinch
       for the menu. They arrive at the same nodes as the controllers through `XR_EXT_hand_interaction`
@@ -313,9 +313,9 @@ moved between scan and photos become blurred.
 Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatars SDK exists only for Unity, and version
 40.0.1 is its last one. There is no way into Godot and no export of the own avatar. So everybody is an egg for now.
 
-- [x] The PC passes on poses and voices (`crates/holo-pc/src/meeting.rs`) and hands out the scan. A code opens this one scan
+- [x] The PC passes on poses and voices (`crates/holo-pc/src/server/meeting.rs`) and hands out the scan. A code opens this one scan
       and this one meeting, not the access key
-- [x] `viewer/meeting.gd` (connection), `viewer/egg.gd` (the others), `viewer/voice.gd` (microphone, mu-law, 128 kbit/s, only while
+- [x] `viewer/meet/meeting.gd` (connection), `viewer/meet/egg.gd` (the others), `viewer/meet/voice.gd` (microphone, mu-law, 128 kbit/s, only while
       somebody speaks)
 - [x] Colour and name, chosen in the headset
 - [x] `viewer/tests/meeting.gd` lets two people meet over a real connection
@@ -323,7 +323,7 @@ Wanted: hand out the `.holo` and meet in it with the Meta avatars. Meta's Avatar
       voice, does the frame rate stay
 - [ ] Hands of the others, umlauts in names
 - [ ] In the same real room: put everybody where they really stand, with shared anchors (`OpenXRMetaColocationDiscoveryExtension`)
-- [x] Over the internet, directly between the headsets (`viewer/direct_meeting.gd`, WebRTC with the plugin webrtc-native). No PC
+- [x] Over the internet, directly between the headsets (`viewer/meet/direct_meeting.gd`, WebRTC with the plugin webrtc-native). No PC
       has to run, the scan comes from whoever has it. A guest knocks and somebody inside opens
 - [x] The meeting point on Cloudflare (`cloudflare/worker.js`), and the same for an own server (`crates/holo-meet`,
       `packaging/meet`). One test for both
@@ -430,6 +430,27 @@ filling is the limit, only smaller quads, foveation and resolution help.
 - [ ] Quads 2.8 and 2.24, foveation off and on, each alone. Are the edges of the picture good enough?
 - [ ] 200,000, 300,000 and 500,000 of a scan with more. Guess: 300,000 to 400,000 at 72 Hz
 - [ ] A real recording with stairs: do the coordinates stay the same between storeys, does the sensor see the steps?
+
+### 6o. Order, server for several people, app for phones (asked for on 2026-12-31, built on 2027-01-01)
+
+- [x] Order: `viewer` is sorted into `scan`, `record`, `headset`, `phone`, `desktop`, `meet` and `shared`, the server into
+      `crates/holo-pc/src/server`. `android` holds the libraries of both apps. `recorder.gd` is what both ways to record share,
+      `headset_recorder.gd` and `phone_recorder.gd` are the rest. `main.gd` is still large
+- [x] `serve --users`: each person has an `App` and a folder of their own, and a request gets the one that belongs to its key
+      (`people.rs`). Codes with 12 digits work once; only hashes are stored (`access.rs`). One worker for all, by turns
+- [x] A review found 10 things, all fixed: among them wrong codes of one address that locked out everybody, a limit of space that
+      many uploads at once got around, and meetings that went on after their person was signed out
+- [x] App for phones: ARCore runs in a thread of its own (`ArCamera.kt`), the picture of the camera is drawn by the same projection
+      as the dots. Fixed focus and one set of lens values for each recording, because `photos.rs` takes at most 8 lenses
+- [x] Tried in the emulator of Android with ARCore: recording, pairing with a code of 12 digits, upload, start of the computation,
+      looking at a scan. That found a buffer that ARCore makes anew at each access (all lines of a photo were the same), pictures of
+      another size than the lens values say, and a camera picture that was upside down
+- [x] The axes of the photos agree with COLMAP. Positions in the emulator are useless, as its sensors and pictures do not fit together
+- [ ] On a real phone: tracking, depth maps, sharpness of the photos, how touch feels, frame rate, a whole scan
+- [ ] The image for the server was never built here (no podman on this PC). GitHub does it. It is for x86-64 only
+
+The emulator: version 35.4.9 (`emulator-windows_x64-13025442.zip`) with the image of Android 12 works. Newer images call the
+camera "10" where ARCore wants "0", and emulator 37 gives Android 12 pictures without valid times.
 
 ### 7. Still open
 - [x] Build the app on this PC (see README)

@@ -1,5 +1,6 @@
-# Tests the PC program, builds the Docker images, the app for the headset and the portable version for Windows. Pushes to
-# main and version tags publish the images as ghcr.io/<owner>/holoflat and holoflat-meet, and the others under Releases.
+# Tests the PC program, builds the Docker images, the apps for the headset and for phones and the portable version for
+# Windows. Pushes to main and version tags publish the images as ghcr.io/<owner>/holoflat and holoflat-meet, and the others
+# under Releases.
 name: PC program
 
 on:
@@ -47,6 +48,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: packaging/server/Dockerfile
           load: true
           tags: holoflat:test
           cache-from: type=gha
@@ -58,6 +60,27 @@ jobs:
           docker run --rm -v "$PWD/try:/data" holoflat:test process rec preview.holo
           docker run --rm -v "$PWD/try:/data" holoflat:test process rec brush.holo --backend brush --steps 50 --max-splats 5000
           docker run --rm -v "$PWD/try:/data" holoflat:test info brush.holo
+      - name: Start it for several people
+        run: |
+          server=http://127.0.0.1:47110
+          expect() { # the status that has to come, then what to ask for
+            got=$(curl -sS -o answer.json -w '%{http_code}' --retry 20 --retry-all-errors --retry-delay 1 "${@:2}")
+            if [ "$got" != "$1" ]; then echo "$got instead of $1 from ${*: -1}"; cat answer.json; docker logs people; exit 1; fi
+          }
+          docker run -d --name people -p 47110:47110 -e HOLOFLAT_USERS=true -e HOLOFLAT_ROOM=1 holoflat:test
+          expect 401 $server/api/scans
+          docker exec people holoflat user add Ada | tee code.txt
+          code=$(sed -n 's/^Pairing code.*: //p' code.txt | tr -d ' ')
+          expect 200 --json "{\"code\":\"$code\"}" $server/api/pair
+          [ "$(jq -r .name answer.json)" = Ada ]
+          key=$(jq -r .key answer.json)
+          expect 200 -H "Authorization: Bearer $key" $server/api/scans
+          [ "$(jq -c . answer.json)" = '[]' ]
+          expect 401 --json "{\"code\":\"$code\"}" $server/api/pair # a code works once
+          docker exec people holoflat user sign-out Ada
+          expect 401 -H "Authorization: Bearer $key" $server/api/scans
+          docker logs people
+          docker rm -f people
       - uses: docker/login-action@v4
         if: github.event_name == 'push'
         with:
@@ -69,6 +92,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: packaging/server/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -129,9 +153,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=meet
 
-  quest:
+  # The apps for the headset and for phones.
+  app:
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        for: [Quest, Phone]
     defaults:
       run:
         shell: pwsh
@@ -145,23 +173,23 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: target/portable/*.zip
-          key: quest-${{ hashFiles('packaging/common.ps1', 'packaging/quest.ps1') }}
+          key: app-${{ matrix.for }}-${{ hashFiles('packaging/common.ps1', 'packaging/app.ps1') }}
       - name: Android SDK
         run: |
           1..20 | ForEach-Object { 'y' } | & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.1.0' | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "failed ($LASTEXITCODE)" }
       - name: Build
         env:
-          # The headset takes updates only with the same key. Pull requests get one that is made for them.
+          # A device takes updates only with the same key, which both apps share. Pull requests get one that is made for them.
           QUEST_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.QUEST_KEYSTORE || '' }}
           QUEST_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.QUEST_KEYSTORE_PASSWORD || '' }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and -not $env:QUEST_KEYSTORE) { throw 'the secret QUEST_KEYSTORE is missing' }
-          ./packaging/quest.ps1
+          ./packaging/app.ps1 -For ${{ matrix.for }}
       - uses: actions/upload-artifact@v7
         with:
-          name: HoloFlat-Quest
-          path: dist/HoloFlat-Quest.apk
+          name: HoloFlat-${{ matrix.for }}
+          path: dist/HoloFlat-${{ matrix.for }}.apk
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -169,7 +197,7 @@ jobs:
   # Not for pull requests, because Windows costs twice the minutes. Started by hand on a branch, everything is only
   # tried, nothing is published.
   portable:
-    needs: [test, quest]
+    needs: [test, app]
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
@@ -227,7 +255,8 @@ jobs:
       - uses: actions/download-artifact@v8
         if: github.event_name == 'push'
         with:
-          name: HoloFlat-Quest
+          pattern: HoloFlat-*
+          merge-multiple: true
           path: dist
       - name: Release
         if: github.event_name == 'push'
@@ -246,6 +275,6 @@ jobs:
           } else {
             # Always the newest state of main, in place of the one before.
             gh release delete newest --cleanup-tag --yes 2>$null
-            gh release create newest $files --target $env:GITHUB_SHA --prerelease --title 'Newest build' --notes "Made from $env:GITHUB_SHA for Windows. The ZIP holds everything: unpack it and start holoflat.exe. HoloFlat-Viewer.exe only shows scans: drop a .holo file on it. HoloFlat-Quest.apk is the app for the headset."
+            gh release create newest $files --target $env:GITHUB_SHA --prerelease --title 'Newest build' --notes "Made from $env:GITHUB_SHA for Windows. The ZIP holds everything: unpack it and start holoflat.exe. HoloFlat-Viewer.exe only shows scans: drop a .holo file on it. HoloFlat-Quest.apk is the app for the headset, HoloFlat-Phone.apk the one for Android phones."
           }
           if ($LASTEXITCODE -ne 0) { throw 'the release failed' }

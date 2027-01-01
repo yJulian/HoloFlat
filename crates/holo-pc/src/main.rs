@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use holo_pc::backend::{self, Backend, Job};
 use holo_pc::fixer::{Fixer, Repairer};
-use holo_pc::server::{self, Quality};
-use holo_pc::{lan, raw, usb};
+use holo_pc::raw;
+use holo_pc::server::{self, access, lan, usb, Quality};
 use std::fs::File;
 use std::io::BufReader;
 use std::net::IpAddr;
@@ -61,6 +61,22 @@ enum Cmd {
         /// Time a computation may take. Stays set until it is changed
         #[arg(long, env = "HOLOFLAT_QUALITY", value_enum)]
         quality: Option<Quality>,
+        /// For several people who do not see anything of each other. "holoflat user" says who may come in
+        #[arg(long, env = "HOLOFLAT_USERS")]
+        users: bool,
+        /// With --users: gigabytes of recordings and scans for each person. Without it there is no limit
+        #[arg(long, env = "HOLOFLAT_ROOM", requires = "users")]
+        room: Option<f64>,
+        /// With --users: take the address of a visitor from X-Forwarded-For. Only right behind a proxy that sets it
+        #[arg(long, env = "HOLOFLAT_BEHIND_PROXY", requires = "users")]
+        behind_proxy: bool,
+    },
+    /// Who may use a server that was started with --users. Works while it runs
+    User {
+        #[command(subcommand)]
+        what: UserCmd,
+        #[arg(long, global = true, env = "HOLOFLAT_DATA", default_value = "data")]
+        data: PathBuf,
     },
     /// View scans on this PC
     View {
@@ -150,6 +166,26 @@ enum Cmd {
     Backends,
 }
 
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Add somebody and print the code for their first device
+    Add { name: String },
+    /// Print a code for another device of somebody. It works once and for a week
+    Code { name: String },
+    /// List everybody with their devices and what they store
+    List,
+    /// Lock out all devices of somebody, for example after one was lost. Recordings and scans stay, and a new code lets
+    /// them in again
+    SignOut { name: String },
+    /// Delete somebody with all their recordings and scans
+    Remove {
+        name: String,
+        /// Without it, only what would be deleted is printed
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 fn main() -> Result<()> {
     #[cfg_attr(not(feature = "ui"), allow(unused_mut))]
     let mut cli = Cli::parse();
@@ -168,9 +204,17 @@ fn main() -> Result<()> {
             let &[w, h] = size.as_slice() else { anyhow::bail!("--size needs width x height") };
             ui::run(ui::Options { backends: cli.backends, data, bind, port, viewer, godot, size: [w, h], shot })
         }
-        Cmd::Serve { data, bind, port, quality } => {
-            serve(backend::load(cli.backends.as_deref())?, data, bind, port, quality)
+        Cmd::Serve { data, bind, port, quality, users, room, behind_proxy } => {
+            let backends = backend::load(cli.backends.as_deref())?;
+            if !users {
+                return serve(backends, data, bind, port, quality);
+            }
+            let room = room.map(|gb| (gb * 1e9) as u64);
+            anyhow::ensure!(room != Some(0), "--room has to be more than 0");
+            let effort = quality.unwrap_or_default().effort();
+            serve_people(backends, server::Options { data, effort, room, behind_proxy }, bind, port)
         }
+        Cmd::User { what, data } => user(what, &data),
         Cmd::View { file, data, viewer, godot } => holo_pc::view(file.as_deref(), &data, &viewer, &godot),
         Cmd::Process { recording, output, backend, max_splats, steps, holdout, photos, raw, fixer } => {
             let fixer = fixer.then(Fixer::default);
@@ -264,6 +308,64 @@ fn enter_project() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn user(what: UserCmd, data: &std::path::Path) -> Result<()> {
+    let code = |user: &access::User| -> Result<()> {
+        let code = access::new_code(data, user)?;
+        let parts: Vec<&str> = (0..access::CODE_LENGTH).step_by(4).map(|i| &code[i..i + 4]).collect();
+        println!("Pairing code for {}: {}\nIt lets one device in and is good for a week.", user.name, parts.join(" "));
+        Ok(())
+    };
+    let size = |user: &access::User| server::size_of(&access::folder(data, &user.id)) as f64 / 1e9;
+    match what {
+        UserCmd::Add { name } => code(&access::add(data, &name)?),
+        UserCmd::Code { name } => code(&access::find(data, &name)?),
+        UserCmd::List => {
+            let all = access::list(data);
+            if all.is_empty() {
+                println!("Nobody yet. Add somebody with: holoflat user add <name>");
+            }
+            for u in all {
+                println!("{:24} {:2} devices {:7.1} GB  {}", u.name, access::devices(data, &u), size(&u), u.id);
+            }
+            Ok(())
+        }
+        UserCmd::SignOut { name } => {
+            let user = access::find(data, &name)?;
+            access::sign_out(data, &user)?;
+            println!("No device of {} gets in any more. \"holoflat user code\" makes a new code.", user.name);
+            Ok(())
+        }
+        UserCmd::Remove { name, yes } => {
+            let user = access::find(data, &name)?;
+            let what = format!("{} with {:.1} GB of recordings and scans", user.name, size(&user));
+            anyhow::ensure!(yes, "this deletes {what} for good. Add --yes if that is right");
+            if access::remove(data, &user)? {
+                println!("Deleted: {what}");
+            } else {
+                println!("{} is out. Some files are still in use, the server deletes them as soon as it can.", user.name);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// For several people.
+#[tokio::main]
+async fn serve_people(backends: Vec<Arc<dyn Backend>>, options: server::Options, bind: IpAddr, port: u16) -> Result<()> {
+    let listener = server::listen(bind, port).await?;
+    let (data, effort) = (options.data.clone(), options.effort);
+    let house = server::House::Several(server::People::start(options, backends)?);
+    println!("HoloFlat is running on {} for {} people", listener.local_addr()?, access::list(&data).len());
+    println!("Computations use at most {} splats and {} steps", effort.max_splats, effort.steps);
+    println!("Add somebody with: holoflat user add <name>");
+    let result = tokio::select! {
+        r = server::serve(house.clone(), listener, std::future::pending()) => r,
+        _ = console::stopped() => Ok(()),
+    };
+    house.stop();
+    result
 }
 
 #[tokio::main]

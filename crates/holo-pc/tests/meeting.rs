@@ -171,7 +171,7 @@ async fn a_meeting_has_limits() {
     let key = made["key"].as_str().unwrap();
 
     let mut inside = Vec::new();
-    for n in 1..=holo_pc::meeting::MOST_PEOPLE {
+    for n in 1..=holo_pc::server::meeting::MOST_PEOPLE {
         let mut g = pc.enter(key, "x").await;
         g.people(n).await;
         inside.push(g);
@@ -179,7 +179,7 @@ async fn a_meeting_has_limits() {
     let Message::Text(t) = pc.enter(key, "one too many").await.next().await else { panic!("no answer") };
     assert!(t.contains("error"), "{t}");
 
-    inside[1].people(holo_pc::meeting::MOST_PEOPLE).await; // the lists from before are read
+    inside[1].people(holo_pc::server::meeting::MOST_PEOPLE).await; // the lists from before are read
 
     // Who sends far too much is heard only in part, and too much at once ends the connection.
     for n in 0..300u32 {
@@ -193,7 +193,7 @@ async fn a_meeting_has_limits() {
                 assert_eq!(b.len(), 5);
                 heard += 1;
             }
-            Message::Text(t) if t.matches("\"id\"").count() < holo_pc::meeting::MOST_PEOPLE => break,
+            Message::Text(t) if t.matches("\"id\"").count() < holo_pc::server::meeting::MOST_PEOPLE => break,
             _ => {}
         }
     }

@@ -1,6 +1,7 @@
 # HoloFlat
 
-Scan rooms with the Quest 3, compute them photorealistically on the PC and walk through them in the headset.
+Scan rooms with the Quest 3 or an Android phone, compute them photorealistically on the PC or a server and walk through them in
+the headset, on the phone or on the PC.
 
 ![Demo room in the viewer](docs/demo-room.png)
 
@@ -25,7 +26,9 @@ its window. Scans that lie beside it are listed. Your scans are in `data/scans`.
 `adb install -r HoloFlat-Quest.apk` installs or updates it, or drop the file on the headset in Meta Quest Developer Hub. An
 app that you built yourself has another key: remove it first, which also deletes its recordings.
 
-`pwsh packaging/portable.ps1` builds the first two on your own computer, in `dist`, and `packaging/quest.ps1` the app.
+`HoloFlat-Phone.apk` is the app for Android phones, see [Phone app](#phone-app).
+
+`pwsh packaging/portable.ps1` builds the first two on your own computer, in `dist`, and `packaging/app.ps1` the apps.
 
 The rest of this page is for building everything yourself.
 
@@ -48,10 +51,12 @@ The rest of this page is for building everything yourself.
 | --- | --- |
 | `crates/holo-format` | The `.holo` file format and splat PLY |
 | `crates/holo-pc` | PC program `holoflat`: server, backends, commands |
+| `crates/holo-meet`, `cloudflare` | The two servers for meetings over the internet |
 | `backends` | Descriptions of external compute backends |
-| `viewer` | Godot project: viewer for the PC, Quest app with recording and menu |
-| `packaging` | Scripts for the portable version and the app for the headset |
-| `quest-plugin` | Android library for the cameras and the file picker of the Quest |
+| `viewer` | Godot project: viewer for the PC, apps for the Quest and for phones with recording and menu |
+| `android` | Android libraries for these apps: `quest` with the cameras and the file picker, `phone` with ARCore, `shared` for both |
+| `packaging` | Scripts for the portable version and the apps |
+| `packaging/server`, `packaging/meet` | Docker images for the PC program without a window and for the meeting server |
 | `docs/FORMAT.md` | File format, recording format and HTTP interface |
 
 ## Try it without a Quest
@@ -170,7 +175,8 @@ The finished scan is `data/scans/<id>.holo`. Copied into the same folder of the 
 the headset. A `.holoraw` file contains photos of your home, so be careful whom you give it to.
 
 Everything is stored under `data`. The connection is not encrypted, so run the server only in your own
-home network.
+home network. Over the internet it needs a proxy with a certificate, see
+[A server for several people](#a-server-for-several-people).
 
 ### Without a window
 
@@ -183,6 +189,8 @@ cargo build --release --no-default-features
 
 - `holoflat serve` receives recordings from the headset and prints the address, the pairing code and what it
   is doing. `--quality fast|good|best` sets the time for a computation.
+- `holoflat serve --users` is for several people who see nothing of each other, and `holoflat user` says who they are. See
+  [below](#a-server-for-several-people).
 - `holoflat process <recording> <scan.holo> --backend brush` computes a single recording. `--photos <folder>`
   adds photos from a phone.
 - `holoflat export-raw <file.holoraw>` packs all recordings, or those whose ids follow. `holoflat import-raw <file.holoraw>`
@@ -214,7 +222,73 @@ A single recording in the current folder:
 docker run --rm --device /dev/dri -v "$PWD:/data" ghcr.io/yjulian/holoflat process rec room.holo --backend brush
 ```
 
-`docker build -t holoflat .` builds the image on your own computer.
+`docker build -t holoflat -f packaging/server/Dockerfile .` builds the image on your own computer.
+
+### A server for several people
+
+One computer with a good graphics card can compute for a family or for friends. Everybody has their own recordings and scans and
+sees nothing of the others. Computations run one after the other, and whoever waited longest for a turn comes next. Whoever
+runs the server can open all files, so tell the others that.
+
+It needs x86-64 and a graphics card with Vulkan. In Docker on Windows, or in WSL, there is no Vulkan for NVIDIA cards. Start
+`holoflat.exe serve --users` directly there.
+
+**At home**, without a proxy:
+
+```sh
+docker run -d --name holoflat --network host --restart always --device /dev/dri -v holoflat:/data \
+    -e HOLOFLAT_USERS=true -e HOLOFLAT_ROOM=50 ghcr.io/yjulian/holoflat
+docker exec holoflat holoflat user add Ada
+```
+
+For NVIDIA use `--gpus all` in place of `--device /dev/dri`, as [above](#docker), or `--device nvidia.com/gpu=all` with podman.
+
+**Over the internet** it needs a domain that points to the server, and HTTPS. Without it, others on the way could read the keys
+and load all scans. Open the ports 80 and 443 (TCP), but not 47110.
+
+```sh
+git clone https://github.com/yJulian/HoloFlat && cd HoloFlat/packaging/server
+cp example.env .env && nano .env
+nano compose.yaml           # only for NVIDIA: choose the other graphics card
+podman-compose up -d        # or: docker compose up -d
+podman exec holoflat holoflat user add Ada
+```
+
+- The address for the app is then the domain, for example `scan.example.org`.
+- Without root, podman may only use the ports 80 and 443 after `sudo sysctl net.ipv4.ip_unprivileged_port_start=80`, and
+  `loginctl enable-linger` keeps it running after you log out.
+- If the server has a proxy already, leave out the service `proxy` and send the domain to `127.0.0.1:47110`, with WebSockets,
+  `X-Forwarded-For` and uploads of up to 32 MB.
+- `HOLOFLAT_BEHIND_PROXY=true` takes the address of a visitor from `X-Forwarded-For`. Set it only behind a proxy. Otherwise
+  anybody can make up addresses and try more codes.
+
+**People.** These commands work while the server runs, and count at once. In a container, put `docker exec holoflat` or
+`podman exec holoflat` in front.
+
+| | |
+| --- | --- |
+| `holoflat user add Ada` | Add somebody and print the code for their first device |
+| `holoflat user code Ada` | Print a code for one more device. An older one that nobody used is no longer good |
+| `holoflat user list` | Everybody with their devices and what they store |
+| `holoflat user sign-out Ada` | Lock out all devices of somebody, for example after one was lost. Recordings and scans stay |
+| `holoflat user remove Ada --yes` | Delete somebody with all recordings and scans |
+
+- A code has 12 digits. It works once and for a week. Apps up to version 0.3 cannot enter it, because they only take 6 digits.
+- After 10 wrong codes within a minute, an address has to wait.
+- Directly on a computer, `--data <folder>` or `HOLOFLAT_DATA` names the data folder if it is not `data`. It has to be the same
+  one for the server and for `holoflat user`.
+
+**Settings**, as an option or in a container as a variable:
+
+| | |
+| --- | --- |
+| `--users`, `HOLOFLAT_USERS=true` | For several people. The variable only takes `true` and `false`, not `1` |
+| `--room 50`, `HOLOFLAT_ROOM=50` | Gigabytes of recordings and scans for each person. When they are full, nothing new can be sent until something is deleted. Without it there is no limit |
+| `--quality good`, `HOLOFLAT_QUALITY=good` | The most time a computation may take, whatever a device asks for: `fast`, `good` or `best` |
+| `--behind-proxy`, `HOLOFLAT_BEHIND_PROXY=true` | Behind a proxy, see above |
+
+For a backup, copy `/data`. Everything is in there: people, devices, recordings and scans. Keep the copy safe, because it holds
+photos of homes.
 
 ## Quest app
 
@@ -321,7 +395,7 @@ between. So take a password that you use nowhere else, or one of the two ways be
 ```powershell
 cargo run --release -p holo-meet -- new-key <address of the server>:47120
 $env:QUEST_KEYSTORE = ...       # see "Build the Quest app"
-pwsh packaging/quest.ps1        # makes dist/HoloFlat-Quest-with-key.apk
+pwsh packaging/app.ps1          # makes dist/HoloFlat-Quest-with-key.apk
 ```
 
 - `server.env` belongs on the server: start the container with `--env-file server.env` instead of `-e MEET_PASSWORD=...`.
@@ -344,6 +418,24 @@ Without root, podman may only use the ports 80 and 443 after `sudo sysctl net.ip
 server has a proxy already, leave out the service `proxy` and send the domain to `127.0.0.1:47120`, with WebSockets and
 `X-Forwarded-For`.
 
+## Phone app
+
+The app for Android phones (Android 8 or newer) records rooms, sends them to the PC or a server and shows scans. Everybody can
+look at scans. Recording needs a phone with [ARCore](https://developers.google.com/ar/devices), which Google provides as
+"Google Play Services for AR". The app offers to install it.
+
+Recording works as with the headset: hold the phone upright, show it the floor first, then walk slowly and look at everything
+from two or three places. Dots on the walls show what is missing, and an arrow points to where nobody has looked yet. Photos
+are taken on their own.
+
+- Phones with a depth API record depth maps as well. Without them there are no dots, and the scan gets worse.
+- The position of a phone is less exact than that of the headset, so COLMAP on the PC matters more.
+- The PC must be in the same Wi-Fi, or choose "Use a server" and enter the address and the code you got for it
+  ([A server for several people](#a-server-for-several-people)).
+
+In a scan, one finger looks around and a tap goes somewhere. Two fingers walk. The button at the top shows the scan from above.
+On a phone you can take part in meetings as well, but only listen.
+
 ## Build the Quest app
 Needed once: Java 17, the Android SDK, Godot 4.7.2 with its export templates and the OpenXR addon. With
 [scoop](https://scoop.sh) on Windows (the last command asks to accept the licence of the Android SDK):
@@ -364,14 +456,21 @@ Then, from the main folder:
 
 ```powershell
 $env:GRADLE_OPTS = "-Dorg.gradle.daemon=false"  # otherwise the export does not return for hours
-quest-plugin/gradlew.bat -p quest-plugin installToViewer
+android/gradlew.bat -p android :quest:installToViewer
 godot --headless --path viewer --install-android-build-template --export-debug Quest build/HoloFlat.apk
 adb install -r viewer/build/HoloFlat.apk
 ```
 
-`pwsh packaging/quest.ps1` does all of this by itself and only needs Java and the Android SDK. GitHub uses it as well. It
-signs with the key in the secret `QUEST_KEYSTORE` (a keystore in base64), because the headset only takes updates with the
-same key.
+The app for phones is built in the same way:
+
+```powershell
+android/gradlew.bat -p android :phone:installToViewer
+godot --headless --path viewer --install-android-build-template --export-debug Phone build/HoloFlat-Phone.apk
+```
+
+`pwsh packaging/app.ps1` does all of this by itself and only needs Java and the Android SDK. With `-For Phone` it builds the
+app for phones. GitHub uses it as well. It signs both with the key in the secret `QUEST_KEYSTORE` (a keystore in base64),
+because a device only takes updates with the same key.
 
 ## Measure quality
 
@@ -390,6 +489,9 @@ stairs, a gallery and a part below the start instead.
 `cargo test --workspace`, `godot --headless --path viewer --script tests/run.gd` and, for the number of splats on the headset,
 `godot --headless --path viewer --script tests/detail.gd -- --headset-ui`
 
+`viewer/tests/phone.gd` uses the app for phones on the desktop, with a made-up room in place of ARCore. `viewer/tests/touch.gd` and
+`viewer/tests/link.gd` test the fingers and the connection to PCs and servers, without a window.
+
 `viewer/tests/ui_shots.gd`, `viewer/tests/flow.gd`, `viewer/tests/hands.gd`, `viewer/tests/meeting.gd` and
 `viewer/tests/direct.gd` test the headset app on the desktop, `viewer/tests/desktop.gd` uses the viewer on the PC with
 mouse and keyboard. The first lines of each file say how to start it.
@@ -403,4 +505,5 @@ The Worker has to pass the same test as the server. In one terminal, from `cloud
 [MIT](LICENSE). The font [Inter](https://github.com/rsms/inter) in `viewer/fonts` has its own licence, the
 [SIL Open Font License](viewer/fonts/LICENSE.txt). The app for the headset contains
 [webrtc-native](https://github.com/godotengine/webrtc-native) (MIT) with libdatachannel and libjuice (MPL 2.0), Mbed TLS,
-usrsctp, libsrtp and plog. Their sources and licences are linked there.
+usrsctp, libsrtp and plog. Their sources and licences are linked there. The app for phones also contains the
+[ARCore SDK](https://github.com/google-ar/arcore-android-sdk/blob/main/LICENSE) of Google.

@@ -1,11 +1,13 @@
 class_name Detail
 extends Node
 ## How many splats the headset or the phone shows: the number the person chose, or as many as it draws smoothly, see
-## automatic.gd. Also writes into the log how fast that is.
+## automatic.gd. If the scan has levels, Automatic takes the finest near the eyes and fewer splats further away. Also writes into the log how fast that is.
 
 signal changed # budget() may be another one
 
-const RATE := 72.0 # of a Quest 3, in case the display does not tell
+## What the display does for the pictures per second that somebody can choose. It has no 45, but shows each picture twice then.
+## Others between 45 and 72 do not fit into what a Quest can show, and judder.
+const DISPLAY := { 45: 90.0, 72: 72.0, 90: 90.0 }
 const LOG_EVERY := 10.0 # seconds
 
 var fixed_rate := 0.0 # frames per second that are wanted without a headset, 0: nothing is measured then
@@ -14,6 +16,7 @@ var _choices: Settings
 var _xr: OpenXRInterface # null without a headset, then nothing is measured
 var _scan := {} # what the scan tells about itself
 var _before := [{}, null] # the same two for the scan before
+var _asked_for := 0.0 # Hz
 var _frames := 0
 var _since := 0
 var _logged := [0, 0.0] # frames and seconds since the last line in the log
@@ -45,21 +48,56 @@ func undo() -> void:
 
 ## Goes by what the settings know about this headset.
 func _renew() -> void:
-	automatic = Automatic.new(HoloFile.offers(_scan), _choices.of("automatic").get(_kind(), {}))
+	var known: Dictionary = _choices.of("automatic").get(_kind(), {})
+	automatic = Automatic.by_distance(known) if HoloFile.has_levels(_scan) else Automatic.new(HoloFile.offers(_scan), known)
 
 
 ## 0: all.
 func budget() -> int:
 	var n: int = _choices.of("headset_splats")
-	return n if n >= 0 else automatic.budget
+	if n >= 0:
+		return n
+	return HoloFile.BY_DISTANCE if HoloFile.has_levels(_scan) else automatic.budget
+
+
+## For SplatCloud.budget.
+func wanted_splats() -> int:
+	return automatic.budget
+
+
+## Pictures per second.
+func wanted_rate() -> float:
+	if _xr == null:
+		return fixed_rate
+	var chosen: int = _choices.of("headset_fps")
+	var shown := _xr.display_refresh_rate
+	return minf(chosen, shown) if shown > 0.0 else float(chosen)
+
+
+## Does nothing if the display is right already, or cannot do it.
+func _set_display() -> void:
+	var rate: float = DISPLAY[_choices.of("headset_fps")]
+	if _asked_for == rate or _xr.display_refresh_rate <= 0.0:
+		return
+	_asked_for = rate
+	if absf(_xr.display_refresh_rate - rate) > 0.5 and _xr.get_available_display_refresh_rates().any(func(r: float) -> bool: return absf(r - rate) < 0.5):
+		_xr.display_refresh_rate = rate
+	print("HoloFlat display: %.0f Hz wanted, can do %s" % [rate, _xr.get_available_display_refresh_rates()])
 
 
 func _kind() -> String:
-	return str(_scan.get("kind", "room")) # an object fills less of the view, so it can have more splats
+	var kind := str(_scan.get("kind", "room")) # an object fills less of the view, so it can have more splats
+	if HoloFile.has_levels(_scan):
+		kind += " with levels"
+	var fps: int = _choices.of("headset_fps")
+	return kind if fps == Settings.DEFAULTS.headset_fps else "%s at %d" % [kind, fps]
 
 
 func _on_choice(name_: String) -> void:
 	if name_ == "automatic" and _choices.of("automatic").is_empty(): # it was told to forget everything
+		_before[1] = null
+		_renew()
+	elif name_ == "headset_fps": # what is known is about another one
 		_before[1] = null
 		_renew()
 	elif name_ != "headset_splats":
@@ -70,9 +108,9 @@ func _on_choice(name_: String) -> void:
 ## The window may have changed something, it is another process.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED:
-		var before: Dictionary = _choices.of("automatic")
+		var before := [_choices.of("automatic"), _choices.of("headset_fps")]
 		_choices.read()
-		if _choices.of("automatic") != before:
+		if [_choices.of("automatic"), _choices.of("headset_fps")] != before:
 			_before[1] = null
 			_renew()
 		changed.emit()
@@ -95,16 +133,19 @@ func update(cloud: SplatCloud) -> void:
 	var seconds := (now - _since) / 1e6
 	if seconds < 1.0:
 		return
-	var wanted := fixed_rate
 	if _xr:
-		wanted = _xr.display_refresh_rate if _xr.display_refresh_rate > 0.0 else RATE
+		_set_display()
+	var wanted := wanted_rate()
 	var drawn := _frames - 1 # the first one only started the clock
 	_frames = 1
 	_since = now
 	_logged = [_logged[0] + drawn, _logged[1] + seconds]
 	if _logged[1] >= LOG_EVERY:
-		print("HoloFlat drawing: %.1f of %.0f fps, sorting %.0f ms" % [_logged[0] / _logged[1], wanted, cloud.last_sort_ms])
+		print("HoloFlat drawing: %.1f of %.0f fps, %d splats%s, sorting %.0f ms" % [_logged[0] / _logged[1], wanted, cloud.shown,
+				", reach %.1f m" % cloud.reach if budget() == HoloFile.BY_DISTANCE else "", cloud.last_sort_ms])
 		_logged = [0, 0.0]
+	automatic.enough = budget() == HoloFile.BY_DISTANCE and cloud.is_finest
+	automatic.least = budget() == HoloFile.BY_DISTANCE and cloud.reach <= SplatCloud.LEAST
 	take(seconds, drawn / seconds, wanted)
 
 

@@ -31,6 +31,7 @@ const DEFAULTS := {
 	"maximized": false,
 	"recent": [],
 	"headset_splats": -1, # only on the headset, like the next one. -1: as many as it draws smoothly, 0: all
+	"headset_fps": 72, # pictures per second that Automatic wants
 	"follow_floor": true, # the height follows the floor of the scan while walking
 	"automatic": {}, # what Automatic found out on this headset, for each kind of scan
 }
@@ -46,9 +47,10 @@ const RANGES := { # least, most, step
 const CHOICES := {
 	"splats": [200_000, 500_000, 1_000_000, 2_000_000, 0],
 	"headset_splats": [-1, 200_000, 300_000, 500_000, 1_000_000, 0],
+	"headset_fps": [45, 72, 90],
 	"max_fps": [30, 40, 50, 60, 75, 90, 100, 120, 144, 165, 180, 240, 0],
 }
-const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent", "headset_splats", "follow_floor", "automatic"]
+const NOT_ON_PAGE: Array[String] = ["window", "maximized", "recent", "headset_splats", "headset_fps", "follow_floor", "automatic"]
 
 var _values := DEFAULTS.duplicate(true)
 var _file := ""

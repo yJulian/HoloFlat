@@ -8,6 +8,8 @@ const MOST := 1 << 24 # splats, more do not fit into the order of SplatCloud
 ## `lite` was trained for its number of splats, the levels are only merged from more. So a level has to have this many times as
 ## many to look better. On photos of one room both were the same at 1.1 times as many.
 const TRAINED := 1.25
+const BY_DISTANCE := -1 # as a budget: all levels at once, and SplatCloud takes what fits the distance
+const MOST_BY_DISTANCE := 3_000_000 # splats of all levels together. Of larger scans the finest are left out
 
 var manifest: Dictionary
 var version := {} # what of the file is loaded, see choose()
@@ -17,7 +19,7 @@ var position_data := PackedFloat32Array()
 var rotation_data := PackedFloat32Array()
 var scale_data := PackedFloat32Array()
 var color_data := PackedByteArray()
-var chunks := [] # [first splat, number of splats, AABB of their centres]
+var chunks := [] # [first splat, number of splats, AABB of their centres, level: 0 is the finest]
 var progress := 0.0 # may be read while read() runs in a thread
 var error := ""
 
@@ -37,6 +39,10 @@ static func about(path: String) -> Dictionary:
 	var m: Variant = JSON.parse_string(zip.read_file("manifest.json").get_string_from_utf8())
 	zip.close()
 	return m if m is Dictionary and m.get("format") == "holoflat" and int(m.get("version", 0)) == 1 and _are_parts(m.get("chunks")) else {}
+
+
+static func has_levels(of: Dictionary) -> bool:
+	return not of.is_empty() and of.chunks.map(_levels).min() > 0
 
 
 ## Large scans are in the file several times, with fewer and fewer splats. All of these as {"name", "count", "files"}.
@@ -79,6 +85,10 @@ static func _version(name_: String, parts: Array) -> Dictionary:
 ## The best of them for `budget` splats, 0 for all: the one with the most that fits. Only if none fits, some are left out,
 ## which looks a lot worse. Chunks hold the most important splats first, so the same `share` of each gives an evenly thinned scan.
 static func choose(of: Dictionary, budget: int) -> Dictionary:
+	if budget == BY_DISTANCE:
+		if has_levels(of):
+			return _all_levels(of)
+		budget = Automatic.START # the levels were damaged
 	budget = mini(budget, MOST) if budget > 0 else MOST
 	var all := versions(of)
 	var best := {}
@@ -95,6 +105,23 @@ static func choose(of: Dictionary, budget: int) -> Dictionary:
 		best = all.reduce(func(a: Dictionary, b: Dictionary) -> Dictionary: return b if b.count < a.count else a)
 	best.share = minf(1.0, float(budget) / maxf(1.0, best.count))
 	return best
+
+
+## `from` is the finest level in it, `parts` how many files each level has.
+static func _all_levels(of: Dictionary) -> Dictionary:
+	var all := versions(of).filter(func(v: Dictionary) -> bool: return v.name != "lite")
+	var count := 0
+	for v: Dictionary in all:
+		count += v.count
+	var from := 0
+	while count > MOST_BY_DISTANCE and from + 1 < all.size():
+		count -= all[from].count
+		from += 1
+	var files := []
+	for v: Dictionary in all.slice(from):
+		files.append_array(v.files)
+	return { "name": "by distance", "count": count, "files": files, "share": minf(1.0, float(MOST_BY_DISTANCE) / maxf(1.0, count)),
+			"from": from, "parts": of.chunks.size(), "finest": all[from].count }
 
 
 ## The numbers of splats that make a difference, from few to many.
@@ -137,16 +164,17 @@ func _read_version(zip: StoredZip, budget: int) -> String:
 		list.clear()
 	progress = 0.0
 	version = choose(manifest, budget)
-	for f: String in version.files:
+	for i: int in version.files.size():
+		var f: String = version.files[i]
 		if stopped:
 			return "Not needed any more."
-		if not _decode(zip.read(f), version.share):
+		if not _decode(zip.read(f), version.share, i / version.parts if version.has("parts") else 0):
 			return "The file is damaged (%s)." % f
 		progress += 1.0 / version.files.size()
 	return "" if not positions.is_empty() else "The file contains no splats."
 
 
-func _decode(d: PackedByteArray, share: float) -> bool:
+func _decode(d: PackedByteArray, share: float, level: int) -> bool:
 	if d.size() < HEADER or d.slice(0, 4).get_string_from_ascii() != "HSP1":
 		return false
 	var count := d.decode_u32(4)
@@ -157,7 +185,7 @@ func _decode(d: PackedByteArray, share: float) -> bool:
 	var size := Vector3(d.decode_float(20), d.decode_float(24), d.decode_float(28)) - lo
 	var slo := d.decode_float(32)
 	var srange := d.decode_float(36) - slo
-	chunks.push_back([positions.size(), count, AABB(lo, size)])
+	chunks.push_back([positions.size(), count, AABB(lo, size), level])
 	var limit := sqrt(0.5)
 	for i in count:
 		var o := HEADER + i * RECORD
@@ -177,7 +205,7 @@ func _decode(d: PackedByteArray, share: float) -> bool:
 		scale_data.append_array([
 			exp(slo + d[o + 16] / 255.0 * srange),
 			exp(slo + d[o + 17] / 255.0 * srange),
-			exp(slo + d[o + 18] / 255.0 * srange), 0.0])
+			exp(slo + d[o + 18] / 255.0 * srange), float(level)])
 		color_data.append_array([d[o + 12], d[o + 13], d[o + 14], 255])
 	return true
 
@@ -188,7 +216,7 @@ func _decode(d: PackedByteArray, share: float) -> bool:
 func distance_along(from: Vector3, dir: Vector3, ceiling := INF) -> float:
 	var found := []
 	for c: Array in chunks:
-		if (c[2] as AABB).grow(0.2).intersects_ray(from, dir) == null:
+		if c[3] > 0 or (c[2] as AABB).grow(0.2).intersects_ray(from, dir) == null:
 			continue
 		for i in range(c[0], c[0] + c[1]):
 			var to := positions[i] - from

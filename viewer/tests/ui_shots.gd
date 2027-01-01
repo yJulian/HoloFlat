@@ -54,7 +54,7 @@ func pages(kind: String) -> void:
 				[["Back to the scan", no], ["Back to the start", no], ["Settings", no], ["Mute me", no], ["Leave the meeting", no]], no, "people")
 		ui.select("")
 		await shot(kind + "meeting")
-		ui.show_settings(500_000, false, "491,440 of the 982,830 splats of this scan are shown", func(_n: int) -> void: pass, func(_on: bool) -> void: pass, no)
+		ui.show_settings(500_000, false, "491,440 of the 982,830 splats of this scan are shown", func(_n: int) -> void: pass, func(_on: bool) -> void: pass, no, 45, func(_n: int) -> void: pass)
 		ui.select("")
 		await shot(kind + "detail")
 		ui.show_message("Recording finished", "84 photos, 78% of what was seen is finished", [["Compute on the PC", no], ["Record again", no], ["Later", no]], no, "", photo)
@@ -81,7 +81,7 @@ func pages(kind: String) -> void:
 		ui.show_progress("Compute scan", "", [["Continue in background", no]])
 		ui.set_progress("The PC is computing", 0.42)
 		await shot(kind + "progress")
-		ui.show_settings(-1, true, "", func(_n: int) -> void: pass, func(_on: bool) -> void: pass)
+		ui.show_settings(-1, true, "", func(_n: int) -> void: pass, func(_on: bool) -> void: pass, Callable(), 72, func(_n: int) -> void: pass)
 		await shot(kind + "settings")
 	var got := [""]
 	ui.show_keypad("IP address of the PC", "It is shown in the HoloFlat window on the PC.", "192.168.1.", 15, true, "Connect",

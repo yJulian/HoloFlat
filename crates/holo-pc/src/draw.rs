@@ -1,4 +1,4 @@
-//! Draws splats like viewer/splat.gdshader, only slowly and without a graphics card, and tells which splat takes
+//! Draws splats like viewer/scan/splat.gdshader, only slowly and without a graphics card, and tells which splat takes
 //! how much of the light on the way.
 
 use crate::recording::{DepthFrame, ImageFrame, Pose};

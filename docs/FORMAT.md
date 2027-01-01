@@ -76,6 +76,9 @@ in the examples can be chosen freely.
 `LENS_DISTORTION`), if the headset reports them. The PC does not need them; they help to track down
 blurred or shifted pictures.
 
+The app for phones writes `"cam":"phone"`, with one set of lens values for all photos, and depth maps that are smaller and wider than
+high. Each has the `pos` and `rot` of its own moment. A recording without depth maps is possible as well.
+
 `phone/*.jpg` are photos of the same room that a phone added later. Nothing tells where they were taken, the PC finds that
 out. They are used in the order of their names. Programs that do not know them can ignore them.
 
@@ -92,7 +95,8 @@ except that photos in `phone/` that it does not have yet are added.
 ## Interface of the PC program
 
 HTTP on port 47110. Every request except `/api/pair`, those of a meeting and those of a phone needs `Authorization: Bearer <key>`. The PC answers
-the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","version":1,"port":47110}`.
+the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","version":1,"port":47110}`. A
+[server for several people](#server-for-several-people) differs in a few points.
 
 | Request | Purpose |
 | --- | --- |
@@ -109,12 +113,29 @@ the UDP text `HOLOFLAT_DISCOVER` on the same port with `{"service":"holoflat","v
 | `GET`, `DELETE /api/recordings/{id}/job` | Query the state, cancel |
 | `GET /api/scans` | Finished scans |
 | `GET /api/scans/{id}` | Load a `.holo`, also in byte ranges |
+| `DELETE /api/scans/{id}` | Delete a scan. Its recording stays; 204, or 404 if there is no such scan |
 | `POST /api/meetings` | Open a meeting in a scan, `{"scan":"<id>"}`, or get the one that is open there. Answer: `code`, `key`, `scan`, `title`, `bytes` |
+
+### Server for several people
+
+With `holoflat serve --users` every key belongs to one person. Recordings and scans of others answer 404, like those that do not
+exist. The rest is as above, except:
+
+- `POST /api/pair` takes a code with 12 digits, `{"code":"123456789012"}`, without spaces. It works once and for a week. The answer
+  also holds the name of the person: `{"key":"...","name":"Ada"}`. 401 if the code is wrong, used or too old, and 429 after 10
+  wrong ones within a minute from one address (with IPv6, one /64 network) or 300 from all together
+- A key works until the person is signed out or removed. Then every request answers 401
+- `POST /api/recordings` and `PUT /api/recordings/{id}/files/{file}` answer 507 with `{"error":"..."}` if the space of the person is full
+- `max_splats` and `steps` of a job are lowered to what the server allows
+- The codes of meetings have 12 digits. All are refused after 300 wrong ones within a minute
+- `/phone` and `/api/phone` do not exist there
+
+Over the internet all of this has to go through a proxy with HTTPS.
 
 ### Meetings
 
 These need no access key. `POST /api/meetings/join` takes `{"code":"123456"}` and gives the same answer as above; after 10 wrong
-codes within a minute all are refused. The other two want the `key` of that answer as `Authorization: Bearer <key>`.
+codes within a minute all are refused with 429. The other two want the `key` of that answer as `Authorization: Bearer <key>`.
 
 - `GET /api/meetings/scan`: the `.holo` of the meeting
 - `GET /api/meetings/live`: WebSocket. The first message is `{"name":"Ada","color":"5b8def"}`. The PC answers with

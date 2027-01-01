@@ -1,0 +1,59 @@
+# The server for several people with a domain and a certificate, see "A server for several people" in README.md. Works with
+# podman and docker. At home, without a domain, the first container is enough.
+#
+# Both use the network of the server directly, so everybody keeps their own address.
+
+services:
+  holoflat:
+    image: ghcr.io/yjulian/holoflat
+    # To build it on the server itself, put these lines in place of the one above. COLMAP takes a while.
+    # image: localhost/holoflat
+    # build:
+    #   context: ../..
+    #   dockerfile: packaging/server/Dockerfile
+    container_name: holoflat
+    network_mode: host
+    restart: always
+    environment:
+      HOLOFLAT_USERS: "true" # only true and false count, not 1 or yes
+      HOLOFLAT_BIND: 127.0.0.1 # only the proxy reaches it
+      HOLOFLAT_BEHIND_PROXY: "true"
+      HOLOFLAT_ROOM: ${HOLOFLAT_ROOM:-50}
+      HOLOFLAT_QUALITY: ${HOLOFLAT_QUALITY:-good}
+    volumes:
+      - holoflat:/data
+
+    # The graphics card. Keep one of the three.
+
+    # Intel and AMD:
+    devices:
+      - /dev/dri
+    # With podman without root also this, and your user has to be in the group that /dev/dri/renderD128 belongs to:
+    # group_add:
+    #   - keep-groups
+
+    # NVIDIA with docker, needs the NVIDIA Container Toolkit:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+    # NVIDIA with podman, needs the toolkit too, and once: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+    # devices:
+    #   - nvidia.com/gpu=all
+
+  # Gets the certificate by itself. Leave it out if the server has a proxy already.
+  proxy:
+    image: docker.io/library/caddy:2-alpine
+    network_mode: host
+    restart: always
+    command: caddy reverse-proxy --from ${HOLOFLAT_DOMAIN} --to 127.0.0.1:47110
+    volumes:
+      - caddy:/data
+
+volumes:
+  holoflat:
+  caddy:

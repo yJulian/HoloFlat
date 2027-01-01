@@ -2,11 +2,11 @@
 
 use crate::backend;
 use crate::fixer::{self, Fixer};
-use crate::lan::{self, Lan};
-use crate::phone_page::Door;
+use crate::server::lan::{self, Lan};
+use crate::server::phone_page::Door;
+use crate::server::usb::{self, Cable};
 use crate::raw::{self, RecordingInfo};
 use crate::server::{self, App, JobState, JobView, Quality, ScanInfo, Snapshot, Upload};
-use crate::usb::Cable;
 use anyhow::Result;
 use eframe::egui::{
     self, pos2, vec2, Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Id, Label, Layout,
@@ -106,7 +106,7 @@ fn start(runtime: &tokio::runtime::Runtime, opt: &Options) -> Result<Arc<App>> {
         }
     });
     if opt.port == server::DEFAULT_PORT {
-        crate::usb::watch(&app, opt.port);
+        usb::watch(&app, opt.port);
     }
     app.note("Server started");
     Ok(app)

@@ -7,11 +7,8 @@ pub mod depth;
 pub mod draw;
 pub mod fixer;
 pub mod floor;
-pub mod lan;
 pub mod lod;
-pub mod meeting;
 pub mod phone;
-pub mod phone_page;
 pub mod photos;
 pub mod prepare;
 pub mod raw;
@@ -20,7 +17,6 @@ pub mod score;
 pub mod server;
 #[cfg(feature = "ui")]
 pub mod ui;
-pub mod usb;
 
 use anyhow::{Context, Result};
 use backend::{Backend, Job};

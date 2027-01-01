@@ -61,7 +61,7 @@ func _ready() -> void:
 	await click("Main menu")
 	await click("Recordings")
 	await shot("recordings")
-	await click(Library.nice_title(main.recordings()[0].title))
+	await click(Library.nice_title(main.recording.recordings()[0].title))
 	await click("Compute on the PC")
 	await wait_for("Continue in background")
 	await shot("computing")
@@ -73,7 +73,7 @@ func _ready() -> void:
 	await shot("scan")
 	main.main_menu()
 	await wait_for("Back to the scan")
-	check(main.recordings()[0].computed, "recording marked as computed")
+	check(main.recording.recordings()[0].computed, "recording marked as computed")
 	await click("Back to the scan")
 	check(main.cloud.visible and not main.ui.is_open(), "back in the scan")
 	await too_short()
@@ -109,14 +109,14 @@ func too_short() -> void:
 	r.coverage._share = 0.0
 	r.depths = 0
 	r.running = false
-	main.recorded_page(main.recordings()[0].folder, 84, 0.784)
+	main.recording.recorded_page(main.recording.recordings()[0].folder, 84, 0.784)
 	main.ui.open(main.camera.global_transform)
 	await wait_for("84 photos, 78%")
 	await until(func() -> bool: return main.ui._stereo.visible)
 	await shot("recorded")
 	check(find_text("It was quite dark") == null, "nothing about light in a bright room")
 	r._measure_light(2000, 0.009)
-	main.recorded_page(main.recordings()[0].folder, 84, 0.784)
+	main.recording.recorded_page(main.recording.recordings()[0].folder, 84, 0.784)
 	await wait_for("It was quite dark")
 	await shot("recorded_dark")
 	r._measured = 0
@@ -163,14 +163,14 @@ func window(server: String, code: String) -> void:
 	await shot("window_home")
 	await click("Record a room")
 	await wait_for("Several angles")
-	main.with_pc(main._record.bind(true), main._record.bind(false)) # what comes after the permissions
+	main.pc.with_pc(main.recording.record.bind(true), main.recording.record.bind(false)) # what comes after the permissions
 	await wait_for("Pair with PC")
 	for c in code:
 		await click(c)
 	await click("Pair")
 	await until(func() -> bool: return not main.switched.is_empty())
 	check(main.switched == [true, { "do": "record", "live": true }], "recording moves to the room: %s" % [main.switched])
-	var r: Dictionary = main.recordings()[0]
+	var r: Dictionary = main.recording.recordings()[0]
 	main.carry_on({ "do": "recordings" })
 	await wait_for(Library.nice_title(r.title))
 	await click(Library.nice_title(r.title))
@@ -230,9 +230,9 @@ func live_upload(server: String) -> void:
 	link.usb = true # the server answers at 127.0.0.1, as it does through the cable
 	link.url = ""
 	check(await link.find() and link.on_usb(), "the cable is used first")
-	var from: String = main.recordings()[-1].folder
+	var from: String = main.recording.recordings()[-1].folder
 	var to := "user://recordings/test-live"
-	main.delete_recording(to)
+	main.recording.delete_recording(to)
 	for sub: String in ["/images", "/depth"]:
 		DirAccess.make_dir_recursive_absolute(to + sub)
 	DirAccess.copy_absolute(from + "/session.json", to + "/session.json")
@@ -275,11 +275,11 @@ func live_upload(server: String) -> void:
 	f.store_string("0123456789abcdef")
 	f.close()
 	check(await link.compute(to, "preview") != "" and uploads.size() == files.size() + 1, "another PC: %d files sent again" % uploads.size())
-	main.delete_recording(to)
+	main.recording.delete_recording(to)
 	link.usb = false
 	link._lan = "http://127.0.0.1:1"
 	link.port = 1
-	main.with_pc(func() -> void: pass, func() -> void: pass)
+	main.pc.with_pc(func() -> void: pass, func() -> void: pass)
 	await wait_for("Record without PC")
 	await shot("no_pc")
 

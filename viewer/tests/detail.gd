@@ -389,9 +389,9 @@ func room() -> void:
 	main.stand_at(Vector3(3, 0.5, -2))
 	main.turn(0.7)
 	var place: Transform3D = main.camera.global_transform
-	main.meeting = Meeting.new()
-	main.add_child(main.meeting)
-	var meeting: Meeting = main.meeting
+	main.meetings.meeting = Meeting.new()
+	main.add_child(main.meetings.meeting)
+	var meeting: Meeting = main.meetings.meeting
 
 	# By itself, as if the headset were fast enough.
 	var gaps := [0]
@@ -429,7 +429,7 @@ func room() -> void:
 	check(main.detail.automatic.known().too_much == 0, "choosing Automatic again starts afresh")
 	await until(func() -> bool: return not main._changing)
 	check(main.cloud.version.name == "level 1", "with what it always starts with")
-	check(main.camera.global_transform.is_equal_approx(place) and main.meeting == meeting and is_instance_valid(meeting), "same place, same view, same meeting")
+	check(main.camera.global_transform.is_equal_approx(place) and main.meetings.meeting == meeting and is_instance_valid(meeting), "same place, same view, same meeting")
 	check(gaps[0] == 0, "there was always exactly one scan to see")
 
 	# Another scan meanwhile.
@@ -441,9 +441,9 @@ func room() -> void:
 	var budget: int = main.detail.budget()
 	var automatic: Automatic = main.detail.automatic
 	await main.open(FOLDER.path_join("none.holo"))
-	check(main.detail.automatic == automatic and main.detail.budget() == budget and main._path == other, "a scan that cannot be opened changes nothing")
+	check(main.detail.automatic == automatic and main.detail.budget() == budget and main.scan_path == other, "a scan that cannot be opened changes nothing")
 	var clouds := main.get_children().filter(func(n: Node) -> bool: return n is SplatCloud)
-	check(main._path == other and clouds == [main.cloud] and main.cloud.manifest.title == "other", "another scan that is opened meanwhile wins")
+	check(main.scan_path == other and clouds == [main.cloud] and main.cloud.manifest.title == "other", "another scan that is opened meanwhile wins")
 	main._choose_splats(200_000)
 	main.open(big)
 	main._choose_splats(0)

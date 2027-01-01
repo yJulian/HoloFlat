@@ -1,0 +1,4 @@
+android { defaultConfig { minSdk 26 } }
+
+// The app itself gets it from viewer/addons/holoflat/export.gd, which needs the same version.
+dependencies { compileOnly 'com.google.ar:core:1.58.0' }

@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Without these, looking at scans still works. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
+    <application>
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <meta-data android:name="org.godotengine.plugin.v2.HoloPhone"
+            android:value="de.holoflat.phone.HoloPhone" />
+    </application>
+</manifest>

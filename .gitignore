@@ -8,10 +8,11 @@
 /fixer
 __pycache__/
 /viewer/build
-/quest-plugin/.gradle
-/quest-plugin/build
-/quest-plugin/.kotlin
-/viewer/addons/holoflat_quest/*.aar
+/android/.gradle
+/android/build
+/android/*/build
+/android/.kotlin
+/viewer/addons/holoflat/*.aar
 /viewer/addons/godotopenxrvendors
 /viewer/android
 /viewer/addons/webrtc_native
@@ -20,5 +21,6 @@ __pycache__/
 /cloudflare/.env*
 node_modules
 /packaging/meet/.env
+/packaging/server/.env
 /packaging/meet/key
 /viewer/meet_key.json

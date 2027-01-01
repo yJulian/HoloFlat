@@ -29,7 +29,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Makes a server for one app only: server.env for the server and app.json for packaging/quest.ps1. Keep both secret
+    /// Makes a server for one app only: server.env for the server and app.json for packaging/app.ps1. Keep both secret
     NewKey {
         /// How the headsets reach the server, like 203.0.113.7:47120
         address: String,

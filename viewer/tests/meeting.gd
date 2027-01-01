@@ -32,16 +32,16 @@ func _ready() -> void:
 	var scan: Dictionary = scans[-1]
 
 	# The host opens the meeting from the menu of the scan.
-	main.open_remote(scan.id, scan.title)
+	main.pc.open_remote(scan.id, scan.title)
 	await until(func() -> bool: return main.cloud != null and not main.ui.is_open())
 	main.scan_menu()
 	await click("Meet here")
 	if DirectMeeting.is_possible():
 		await click("Over the PC")
-	await until(func() -> bool: return main.meeting != null and main.meeting.people == 1)
+	await until(func() -> bool: return main.meetings.meeting != null and main.meetings.meeting.people == 1)
 	check(find_text("You are alone so far") != null and find_text("Code") != null, "the meeting is open and shows its code")
 	await shot("alone")
-	var code: String = main.meeting.code
+	var code: String = main.meetings.meeting.code
 
 	# The guest knows nothing but the code.
 	var guest := PcLink.new()
@@ -63,13 +63,13 @@ func _ready() -> void:
 	invitation.url = server
 	add_child(other)
 	other.join(invitation, { "color": Color("ff6b6b"), "name": "Ada" }, func() -> Transform3D: return head)
-	await until(func() -> bool: return main.meeting.people == 2 and other.people == 2)
+	await until(func() -> bool: return main.meetings.meeting.people == 2 and other.people == 2)
 	check(find_text("With Ada") != null, "the menu tells who came")
 	await shot("together")
-	check(not main.meeting.is_visible_in_tree(), "where the real room is, there are no eggs")
+	check(not main.meetings.meeting.is_visible_in_tree(), "where the real room is, there are no eggs")
 	await click("Back to the scan")
 
-	var egg: Egg = main.meeting._eggs.values()[0]
+	var egg: Egg = main.meetings.meeting._eggs.values()[0]
 	await until(func() -> bool: return egg.visible)
 	await wait(0.5)
 	check(egg.is_visible_in_tree() and egg.global_position.distance_to(head.origin) < 0.01, "the egg is where the other head is")
@@ -101,22 +101,22 @@ func _ready() -> void:
 	check(egg.voice < 0.03, "nothing is heard of somebody who is muted")
 
 	# Leaving, a broken connection, and the end.
-	main.meeting._socket.close()
-	await until(func() -> bool: return main.meeting.people == 0)
-	await until(func() -> bool: return main.meeting.people == 2)
-	check(main.meeting.people == 2, "a broken connection comes back")
+	main.meetings.meeting._socket.close()
+	await until(func() -> bool: return main.meetings.meeting.people == 0)
+	await until(func() -> bool: return main.meetings.meeting.people == 2)
+	check(main.meetings.meeting.people == 2, "a broken connection comes back")
 	other.leave()
-	await until(func() -> bool: return main.meeting.people == 1)
-	check(main.meeting._eggs.is_empty(), "whoever leaves is gone")
-	main.meeting._key = "old"
-	main.meeting._socket.close()
-	await until(func() -> bool: return main.meeting == null)
+	await until(func() -> bool: return main.meetings.meeting.people == 1)
+	check(main.meetings.meeting._eggs.is_empty(), "whoever leaves is gone")
+	main.meetings.meeting._key = "old"
+	main.meetings.meeting._socket.close()
+	await until(func() -> bool: return main.meetings.meeting == null)
 	await wait(0.1)
 	check(find_text("This meeting is over.") != null, "the end is told")
 
 	# The pages before.
 	var before := Meeting.me()
-	main.meet_page()
+	main.meetings.meet_page()
 	await wait(0.3)
 	await shot("meet")
 	await click("Change the name")
@@ -134,12 +134,12 @@ func _ready() -> void:
 	await until(func() -> bool: return find_text("Enter again") != null)
 	check(find_text("There is no meeting with this code") != null, "a wrong code can be entered again")
 	await shot("wrong_code")
-	main.join_page()
+	main.meetings.join_page()
 	for c in code:
 		await click(c)
 	await click("Join")
-	await until(func() -> bool: return main.meeting != null and main.meeting.people == 1)
-	check(main.meeting != null and not main.ui.is_open(), "the right one leads into the scan")
+	await until(func() -> bool: return main.meetings.meeting != null and main.meetings.meeting.people == 1)
+	check(main.meetings.meeting != null and not main.ui.is_open(), "the right one leads into the scan")
 	Meeting.set_me("name", before.name)
 	get_tree().quit(int(failed))
 
